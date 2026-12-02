@@ -22,6 +22,7 @@ from app.core.errors import install_error_handlers
 from app.core.secrets import SecretStore
 from app.core.ws import EventBus
 from app.db.engine import make_engine, make_session_factory
+from app.db.models import Setting
 from app.storage.roots import StorageRoots
 
 log = logging.getLogger("kai")
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.db_path,
         )
         yield
+        application.state.llamacpp.shutdown_all()
 
     application = FastAPI(
         title="Kai-Story Server",
@@ -90,6 +92,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     if settings.run_migrations:
         run_migrations(engine)
+
+    # Managed llama.cpp runtime (configs persist; processes do not auto-start).
+    from app.runtime.llamacpp import LlamaCppManager
+
+    llamacpp = LlamaCppManager(settings.home, settings.home / "llamacpp.json")
+    env_bin = os.environ.get("KAI_LLAMA_BIN")
+    if env_bin:
+        llamacpp.binary = env_bin
+    else:
+        with application.state.session_factory() as db:
+            row = db.get(Setting, "llamacpp_binary_path")
+            if row and isinstance(row.value, str):
+                llamacpp.binary = row.value
+    application.state.llamacpp = llamacpp
 
     install_error_handlers(application)
 

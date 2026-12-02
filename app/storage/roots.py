@@ -84,14 +84,14 @@ class StorageRoots:
             raise StorageError(
                 "invalid_path_ref",
                 f"Path reference '{ref}' must look like '<root>:<relative/path>'",
-                500,
+                400,
             )
         pure = PurePosixPath(rel.replace("\\", "/"))
         if pure.is_absolute() or ".." in pure.parts or not pure.parts:
             raise StorageError(
                 "path_escape",
                 f"Relative path '{rel}' is invalid or escapes root '{root}'",
-                500,
+                400,
             )
         return self.root_path(root) / Path(*pure.parts)
 
