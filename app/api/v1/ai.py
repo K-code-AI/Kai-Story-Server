@@ -40,6 +40,7 @@ class ProfileIn(BaseModel):
     family: str | None = None
     caps: Capabilities | None = None
     params: dict = Field(default_factory=dict)
+    extra_body: dict = Field(default_factory=dict)
 
 
 class TaskAssignIn(BaseModel):
@@ -82,6 +83,7 @@ def _profile_out(pr: ModelProfile) -> dict:
         "family": pr.family,
         "caps": pr.caps,
         "params": pr.params,
+        "extra_body": pr.extra_body or {},
         "enabled": pr.enabled,
         "last_probe": pr.last_probe,
     }
@@ -157,6 +159,7 @@ def create_profile(body: ProfileIn, admin: AdminUser, db: Db) -> dict:
         family=body.family,
         caps=body.caps.model_dump() if body.caps else _default_caps(provider.kind),
         params=body.params,
+        extra_body=body.extra_body,
     )
     db.add(profile)
     db.commit()

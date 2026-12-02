@@ -41,6 +41,7 @@ class OpenAICompatBackend(Backend):
         model: str,
         caps: Capabilities | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        extra_body: dict | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -55,6 +56,7 @@ class OpenAICompatBackend(Backend):
             ]
         )
         self._transport = transport
+        self._extra_body = dict(extra_body or {})
 
     def model_name(self) -> str:
         return self._model
@@ -83,6 +85,9 @@ class OpenAICompatBackend(Backend):
                 body[OPENAI_PARAM_NAMES[key]] = value
             elif key in PASSTHROUGH_PARAMS:
                 body[key] = value
+        # Profile-level verbatim extras (chat_template_kwargs etc.), merged last.
+        if self._extra_body:
+            body.update(self._extra_body)
         return body
 
     async def generate_stream(self, req: GenerationRequest) -> AsyncIterator[str]:

@@ -84,7 +84,12 @@ def build_args(inst: LlamaInstance, model_path: Path) -> list[str]:
     if cache_type:
         args += ["--cache-type-k", str(cache_type)]
     if a.pop("flash_attn", False):
-        args += ["--flash-attn"]
+        # Explicit value: newer llama.cpp builds require on|off|auto.
+        args += ["--flash-attn", "on"]
+    if a.pop("reasoning_off", False):
+        # Thinking models (Qwen3-style) otherwise spend the whole output
+        # budget on reasoning tokens and the story contract sees empty content.
+        args += ["--reasoning", "off"]
     threads = a.pop("threads", None)
     if threads:
         args += ["--threads", str(threads)]

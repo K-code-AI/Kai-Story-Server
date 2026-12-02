@@ -60,7 +60,7 @@ def _build_openai_compat(p: AiProvider, prof: ModelProfile, secrets: SecretStore
         raise ValueError(f"openai_compat provider '{p.name}' needs base_url")
     return OpenAICompatBackend(
         p.base_url, secrets.get(p.secret_name) if p.secret_name else None,
-        prof.model_id, _caps_of(prof),
+        prof.model_id, _caps_of(prof), extra_body=prof.extra_body or None,
     )
 
 
@@ -81,7 +81,9 @@ def _build_gemini(p: AiProvider, prof: ModelProfile, secrets: SecretStore) -> Ba
 def _build_llamacpp(p: AiProvider, prof: ModelProfile, secrets: SecretStore) -> Backend:
     if not p.base_url:
         raise ValueError(f"llamacpp provider '{p.name}' needs base_url (running instance)")
-    return LlamaCppBackend(p.base_url, None, prof.model_id, _caps_of(prof))
+    return LlamaCppBackend(
+        p.base_url, None, prof.model_id, _caps_of(prof), extra_body=prof.extra_body or None
+    )
 
 
 def _build_mock(p: AiProvider, prof: ModelProfile, secrets: SecretStore) -> Backend:

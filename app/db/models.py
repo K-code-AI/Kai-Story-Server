@@ -144,6 +144,10 @@ class ModelProfile(Base):
     family: Mapped[str | None] = mapped_column(String(64), default=None)
     caps: Mapped[Any] = mapped_column(JSON, default=dict)
     params: Mapped[Any] = mapped_column(JSON, default=dict)
+    # Extra request-body fields merged verbatim (e.g. llama.cpp's
+    # {"chat_template_kwargs": {"enable_thinking": false}} for hosted
+    # thinking models). Merged last, so it wins over derived fields.
+    extra_body: Mapped[Any] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_probe: Mapped[Any] = mapped_column(JSON, default=None)
     probed_at: Mapped[dt.datetime | None] = mapped_column(

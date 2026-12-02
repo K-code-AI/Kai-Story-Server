@@ -110,6 +110,21 @@ def test_chat_test_endpoint_uses_mock(bootstrapped_client):
     assert "hi" in body["text"]
 
 
+def test_profile_extra_body_roundtrip(bootstrapped_client):
+    c = bootstrapped_client
+    prov = c.post("/api/v1/ai/providers", headers=h(c), json={"kind": "mock", "name": "eb"}).json()
+    prof = c.post(
+        "/api/v1/ai/profiles",
+        headers=h(c),
+        json={
+            "provider_id": prov["id"],
+            "model_id": "thinker",
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        },
+    ).json()
+    assert prof["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
 def test_ai_endpoints_require_admin(bootstrapped_client):
     c = bootstrapped_client
     c.post(

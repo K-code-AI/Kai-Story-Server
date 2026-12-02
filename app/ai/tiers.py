@@ -44,6 +44,7 @@ TIERS: list[dict] = [
             "n_cpu_moe": 0,
             "cache_type_k": "q8_0",
             "flash_attn": True,
+            "reasoning_off": True,  # gpt-oss streams a thinking channel
         },
         "estimates": {"vram_mb": 11000, "tok_per_sec": [45, 80], "ram_gb": 24},
         "pros": ["Very fast", "Strong reasoning for its size", "Fits 12 GB fully on GPU"],
@@ -64,9 +65,10 @@ TIERS: list[dict] = [
         "llamacpp": {
             "ctx_size": 16384,
             "n_gpu_layers": 99,
-            "n_cpu_moe": 48,
+            "n_cpu_moe": 48,  # all expert layers in system RAM — ~3 GB VRAM on measured hardware
             "cache_type_k": "q8_0",
             "flash_attn": True,
+            "reasoning_off": True,  # Qwen3 thinking would eat the whole output budget
         },
         "estimates": {"vram_mb": 6000, "tok_per_sec": [35, 60], "ram_gb": 40},
         "pros": [

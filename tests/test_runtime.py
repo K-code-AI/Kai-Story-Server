@@ -71,6 +71,18 @@ def test_build_args_embedding_and_extra():
 # ---------- lifecycle with fake binary ----------
 
 
+def test_build_args_flash_attn_value_and_reasoning_off():
+    inst = LlamaInstance(
+        id="story", name="story", model_ref="models:m.gguf", port=8400,
+        args={"flash_attn": True, "reasoning_off": True},
+    )
+    args = build_args(inst, Path("/m/m.gguf"))
+    i = args.index("--flash-attn")
+    assert args[i + 1] == "on"  # newer builds require an explicit value
+    j = args.index("--reasoning")
+    assert args[j + 1] == "off"
+
+
 def test_manager_start_health_stop(tmp_path, fake_binary):
     from app.runtime.llamacpp import LlamaCppManager
 

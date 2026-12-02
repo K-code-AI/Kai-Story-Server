@@ -198,6 +198,41 @@ async def test_openai_compat_stream_and_param_filtering():
 
 
 @pytest.mark.asyncio
+async def test_openai_compat_extra_body_merged():
+    from app.ai.backends.openai_compat import OpenAICompatBackend
+    from app.ai.types import GenerationRequest
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+            ).encode(),
+        )
+
+    backend = OpenAICompatBackend(
+        "http://fake/v1",
+        None,
+        "qwen3",
+        caps=Capabilities(supported_params=["temperature"]),
+        transport=httpx.MockTransport(handler),
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+    await backend.generate(
+        GenerationRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            params=SamplingParams(temperature=1.0),
+        )
+    )
+    assert captured["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert captured["body"]["temperature"] == 1.0
+
+
+@pytest.mark.asyncio
 async def test_openai_compat_http_error_raises():
     from app.ai.backends.openai_compat import OpenAICompatBackend
     from app.ai.types import GenerationRequest
