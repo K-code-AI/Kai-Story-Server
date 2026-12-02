@@ -174,3 +174,54 @@ class Preset(Base):
     task: Mapped[str | None] = mapped_column(String(32), default=None)
     params: Mapped[Any] = mapped_column(JSON, default=dict)
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+# ---------------------------------------------------------------------------
+# Story layer (M1)
+# ---------------------------------------------------------------------------
+
+
+class Story(Base):
+    __tablename__ = "stories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    premise: Mapped[str | None] = mapped_column(Text, default=None)
+    character_name: Mapped[str | None] = mapped_column(String(120), default=None)
+    tone: Mapped[str | None] = mapped_column(String(200), default=None)
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open|archived
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    turns: Mapped[list[StoryTurn]] = relationship(
+        back_populates="story", cascade="all, delete-orphan", order_by="StoryTurn.seq"
+    )
+
+
+class StoryTurn(Base):
+    """One exchange: player action in, narrative + choices out.
+
+    `raw` keeps the model's original reply (audit + repair evidence);
+    `narrative`/`choices` are the parsed contract the client renders.
+    """
+
+    __tablename__ = "story_turns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    story_id: Mapped[int] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    user_input: Mapped[str | None] = mapped_column(Text, default=None)
+    narrative: Mapped[str] = mapped_column(Text, default="")
+    choices: Mapped[Any] = mapped_column(JSON, default=list)
+    raw: Mapped[str] = mapped_column(Text, default="")
+    model: Mapped[str | None] = mapped_column(String(191), default=None)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    story: Mapped[Story] = relationship(back_populates="turns")

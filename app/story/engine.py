@@ -1,0 +1,243 @@
+"""Story Engine v1: world prompt, context assembly, turn execution.
+
+A turn is: player action → gateway (task=narrative) → structured
+{narrative, choices} persisted as a StoryTurn, streamed to WS clients as
+`turn.delta` (live-only, keeps the durable log small) with durable
+`turn.started` / `turn.complete` / `turn.error` for replay.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from sqlalchemy import select
+
+from app.core.errors import not_found
+from app.core.ws import publish_event
+from app.db.models import Story, StoryTurn, utcnow
+from app.story.parser import NarrativeStreamParser
+
+log = logging.getLogger("kai.story")
+
+OPENING_ACTION = "(begin the story: set the opening scene)"
+
+# Keep the recent transcript under this many chars (~4 chars/token, rough).
+CONTEXT_CHAR_BUDGET = 20_000
+
+SYSTEM_PROMPT = """You are the game master of an interactive story, running it for one player.
+
+Story: {title}
+Premise and world: {premise}
+Player character: {character}
+Tone: {tone}
+
+Rules:
+- Write in second person ("you"), vivid but tight: 1–3 paragraphs per turn.
+- Maintain continuity with everything that happened before.
+- The player's actions have concrete, fair consequences; the world reacts.
+- Never write the player's dialogue or decisions for them.
+
+Reply with ONLY a JSON object — no markdown, no code fences — exactly:
+{{"narrative": "<the story continuation>", "choices": ["<suggested action 1>", "<suggested action 2>", "<suggested action 3>"]}}
+Give 3 to 5 short, concrete choices in the player's voice. The player may also type any free-form action.
+"""
+
+REPAIR_NOTE = (
+    "Your previous reply was not valid JSON. Reply again with ONLY the JSON "
+    'object: {"narrative": "...", "choices": ["..."]}'
+)
+
+
+def build_system_prompt(story: Story) -> str:
+    return SYSTEM_PROMPT.format(
+        title=story.title,
+        premise=story.premise or "An open-ended adventure; invent a compelling setting.",
+        character=story.character_name or "an original character of your design",
+        tone=story.tone or "balanced, immersive",
+    )
+
+
+def assemble_messages(
+    story: Story, turns: list[StoryTurn], current_action: str | None = None,
+    repair_from: str | None = None,
+) -> list:
+    """System + recent transcript (newest kept when trimming) + current action."""
+    from app.ai.types import ChatMessage
+
+    kept: list[tuple] = []
+    used = 0
+    for t in reversed(turns):
+        pair = (
+            ChatMessage(role="user", content=t.user_input or OPENING_ACTION),
+            ChatMessage(role="assistant", content=t.raw or t.narrative or ""),
+        )
+        cost = len(pair[0].content) + len(pair[1].content)
+        if kept and used + cost > CONTEXT_CHAR_BUDGET:
+            break
+        kept.append(pair)
+        used += cost
+
+    messages = [ChatMessage(role="system", content=build_system_prompt(story))]
+    for user_m, asst_m in reversed(kept):
+        messages.append(user_m)
+        messages.append(asst_m)
+    if current_action is not None:
+        messages.append(ChatMessage(role="user", content=current_action))
+    if repair_from is not None:
+        messages.append(ChatMessage(role="assistant", content=repair_from[:2000]))
+        messages.append(ChatMessage(role="user", content=REPAIR_NOTE))
+    return messages
+
+
+# Per-story serialization: two clients of one story never interleave turns.
+_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _lock_for(story_id: int) -> asyncio.Lock:
+    lock = _LOCKS.get(story_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOCKS[story_id] = lock
+    return lock
+
+
+async def play_turn(app, story_id: int, user_input: str | None, user_id: int) -> StoryTurn:
+    """Execute one story turn end-to-end and return the persisted turn."""
+    async with _lock_for(story_id):
+        return await _play_turn_inner(app, story_id, user_input, user_id)
+
+
+async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: int) -> StoryTurn:
+    session_factory = app.state.session_factory
+    bus = app.state.event_bus
+    gateway = app.state.gateway
+
+    async def publish(type_: str, payload: dict) -> None:
+        with session_factory() as pdb:
+            publish_event(pdb, bus, type_, payload)
+
+    async def broadcast(type_: str, payload: dict) -> None:
+        # Ephemeral envelope: seq=None — deltas are live-only, never replayed.
+        await bus.broadcast(
+            {"seq": None, "type": type_, "payload": payload, "ts": utcnow().isoformat()}
+        )
+
+    with session_factory() as db:
+        story = db.get(Story, story_id)
+        if story is None:
+            raise not_found("story_not_found", "No such story")
+        prev_turns = list(
+            db.execute(
+                select(StoryTurn).where(StoryTurn.story_id == story_id).order_by(StoryTurn.seq)
+            ).scalars()
+        )
+        seq = len(prev_turns)
+        action = user_input if user_input else OPENING_ACTION
+        turn = StoryTurn(story_id=story_id, seq=seq, user_input=action, narrative="", choices=[], raw="")
+        db.add(turn)
+        db.commit()
+        turn_id = turn.id
+        messages = assemble_messages(story, prev_turns, current_action=action)
+
+    await publish(
+        "turn.started",
+        {"story_id": story_id, "turn_id": turn_id, "seq": seq, "user_input": action},
+    )
+
+    async def on_delta(text: str) -> None:
+        await broadcast("turn.delta", {"story_id": story_id, "turn_id": turn_id, "text": text})
+
+    try:
+        raw, narrative, choices, model, dropped = await _generate(
+            gateway, story_id, user_id, messages, on_delta
+        )
+    except Exception as exc:  # BackendError etc.: surface, never crash the loop
+        code = getattr(exc, "code", "generation_failed")
+        message = getattr(exc, "message", str(exc))
+        log.warning("story %s turn %s failed: %s", story_id, turn_id, message)
+        with session_factory() as db:
+            t = db.get(StoryTurn, turn_id)
+            t.raw = f"__error__:{message[:500]}"
+            db.commit()
+            db.refresh(t)
+        await publish(
+            "turn.error",
+            {"story_id": story_id, "turn_id": turn_id, "code": code, "message": message},
+        )
+        return t
+
+    with session_factory() as db:
+        t = db.get(StoryTurn, turn_id)
+        t.raw = raw
+        t.narrative = narrative
+        t.choices = choices
+        t.model = model
+        story_row = db.get(Story, story_id)
+        story_row.updated_at = utcnow()
+        db.commit()
+        db.refresh(t)
+
+    await publish(
+        "turn.complete",
+        {
+            "story_id": story_id,
+            "turn_id": turn_id,
+            "seq": seq,
+            "narrative": narrative,
+            "choices": choices,
+            "model": model,
+            "dropped_params": dropped,
+        },
+    )
+    return t
+
+
+async def _generate(gateway, story_id: int, user_id: int | None, messages: list, on_delta):
+    """Stream + parse; one repair retry when the model breaks the contract."""
+    raw_parts: list[str] = []
+    parser = NarrativeStreamParser()
+    model: str | None = None
+    dropped: list[str] = []
+
+    async for kind, payload in gateway.generate_stream(
+        "narrative", messages, story_id=story_id, user_id=user_id
+    ):
+        if kind == "resolved":
+            model = payload.model
+            dropped = payload.dropped_params
+        elif kind == "delta":
+            raw_parts.append(payload)
+            visible = parser.feed(payload)
+            if visible:
+                await on_delta(visible)
+
+    raw = "".join(raw_parts)
+    parsed = parser.finish(raw)
+
+    if raw and not parsed.valid_json:
+        retry_msgs = assemble_messages_from(messages, raw)
+        raw2_parts: list[str] = []
+        async for kind, payload in gateway.generate_stream(
+            "narrative", retry_msgs, story_id=story_id, user_id=user_id
+        ):
+            if kind == "delta":
+                raw2_parts.append(payload)
+        raw2 = "".join(raw2_parts)
+        parsed2 = NarrativeStreamParser().finish(raw2)
+        if parsed2.narrative and (
+            parsed2.valid_json or len(parsed2.narrative) > len(parsed.narrative)
+        ):
+            return raw2, parsed2.narrative, parsed2.choices, model, dropped
+
+    return raw, parsed.narrative, parsed.choices, model, dropped
+
+
+def assemble_messages_from(messages: list, bad_output: str) -> list:
+    """Repair prompt: same context + the bad output + a strict note."""
+    from app.ai.types import ChatMessage
+
+    return list(messages) + [
+        ChatMessage(role="assistant", content=bad_output[:2000]),
+        ChatMessage(role="user", content=REPAIR_NOTE),
+    ]

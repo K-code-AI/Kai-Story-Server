@@ -1,20 +1,140 @@
-"""Stories endpoint stub (M0).
+"""Story API v1 — create, browse, play.
 
-The Client shell needs a real, typed story list before story systems land in
-M2. Returns an empty collection for now; the response shape is the M2 shape.
+POST endpoints run the turn synchronously (the HTTP response is the final
+turn) while WS clients watch `turn.delta` for live streaming. That keeps
+the play loop robust even with no socket connected.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 
-from app.auth.deps import CurrentUser
+from app.auth.deps import CurrentUser, Db
+from app.core.errors import forbidden, not_found
+from app.db.models import Story, StoryTurn
+from app.story.engine import play_turn
 
 router = APIRouter(prefix="/stories", tags=["stories"])
 
 
+class StoryCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    premise: str | None = Field(default=None, max_length=4000)
+    character_name: str | None = Field(default=None, max_length=120)
+    tone: str | None = Field(default=None, max_length=200)
+
+
+class TurnCreate(BaseModel):
+    action: str | None = Field(default=None, max_length=4000)  # None = opening
+
+
+def _story_out(s: Story, last_line: str | None = None) -> dict:
+    return {
+        "id": s.id,
+        "title": s.title,
+        "premise": s.premise,
+        "character_name": s.character_name,
+        "tone": s.tone,
+        "status": s.status,
+        "created_at": s.created_at.isoformat(),
+        "updated_at": s.updated_at.isoformat(),
+        "last_line": last_line,
+    }
+
+
+def _turn_out(t: StoryTurn) -> dict:
+    return {
+        "id": t.id,
+        "seq": t.seq,
+        "user_input": t.user_input,
+        "narrative": t.narrative,
+        "choices": t.choices or [],
+        "model": t.model,
+        "created_at": t.created_at.isoformat(),
+    }
+
+
+def _get_visible_story(db, user, story_id: int) -> Story:
+    story = db.get(Story, story_id)
+    if story is None:
+        raise not_found("story_not_found", "No such story")
+    if user.role != "admin" and story.owner_id != user.id:
+        raise forbidden("not_your_story", "This story belongs to another player")
+    return story
+
+
+async def _run_turn(request: Request, story_id: int, action: str | None, user_id: int):
+    """play_turn is async; TestClient/uvicorn both give us a running loop."""
+    return await play_turn(request.app, story_id, action, user_id)
+
+
 @router.get("")
-def list_stories(user: CurrentUser, limit: int = 50, offset: int = 0) -> dict:
-    # M2 will back this with the stories table, per-user visibility and
-    # genre/tag filters. Contract stays: {items: [...], total: int}.
-    return {"items": [], "total": 0}
+def list_stories(user: CurrentUser, db: Db) -> dict:
+    stmt = select(Story).where(Story.status == "open")
+    if user.role != "admin":
+        stmt = stmt.where(Story.owner_id == user.id)
+    stories = list(
+        db.execute(stmt.order_by(Story.updated_at.desc(), Story.id.desc())).scalars()
+    )
+    # One cheap last-line lookup per story.
+    out = []
+    for s in stories:
+        last = db.execute(
+            select(StoryTurn.narrative)
+            .where(StoryTurn.story_id == s.id)
+            .order_by(StoryTurn.seq.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        out.append(_story_out(s, (last or "")[:140] or None))
+    return {"items": out, "total": len(out)}
+
+
+@router.post("", status_code=201)
+async def create_story(body: StoryCreate, user: CurrentUser, db: Db, request: Request) -> dict:
+    story = Story(
+        owner_id=user.id,
+        title=body.title.strip(),
+        premise=(body.premise or "").strip() or None,
+        character_name=(body.character_name or "").strip() or None,
+        tone=(body.tone or "").strip() or None,
+    )
+    db.add(story)
+    db.commit()
+    db.refresh(story)
+    opening = await _run_turn(request, story.id, None, user.id)
+    return {"story": _story_out(story), "opening": _turn_out(opening)}
+
+
+@router.get("/{story_id}")
+def get_story(story_id: int, user: CurrentUser, db: Db) -> dict:
+    story = _get_visible_story(db, user, story_id)
+    turns = list(
+        db.execute(
+            select(StoryTurn).where(StoryTurn.story_id == story_id).order_by(StoryTurn.seq)
+        ).scalars()
+    )
+    return {"story": _story_out(story), "turns": [_turn_out(t) for t in turns]}
+
+
+@router.post("/{story_id}/turns")
+async def add_turn(story_id: int, body: TurnCreate, user: CurrentUser, db: Db, request: Request) -> dict:
+    story = _get_visible_story(db, user, story_id)
+    if story.status != "open":
+        raise forbidden("story_archived", "This story is archived")
+    turn = await _run_turn(request, story_id, (body.action or "").strip() or None, user.id)
+    if turn.raw.startswith("__error__"):
+        # Generation failed — surface as an error envelope, keep the audit row.
+        from app.core.errors import ApiError
+
+        raise ApiError("generation_failed", turn.raw.removeprefix("__error__")[:400], 502)
+    return {"turn": _turn_out(turn)}
+
+
+@router.post("/{story_id}/archive")
+def archive_story(story_id: int, user: CurrentUser, db: Db) -> dict:
+    story = _get_visible_story(db, user, story_id)
+    story.status = "archived"
+    db.commit()
+    return {"ok": True, "status": "archived"}
