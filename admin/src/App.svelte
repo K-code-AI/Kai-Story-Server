@@ -5,9 +5,10 @@
   import Login from './Login.svelte';
   import Users from './Users.svelte';
   import Setup from './Setup.svelte';
+  import Ai from './Ai.svelte';
 
   let view = 'boot'; // boot | login | app
-  let page = 'setup'; // setup | users
+  let page = 'setup'; // setup | ai | users
   let user = null;
   let setupComplete = true;
 
@@ -51,6 +52,7 @@
     <strong>✦ Kai-Story Admin</strong>
     <nav>
       <button class:active={page === 'setup'} on:click={() => (page = 'setup')}>Setup</button>
+      <button class:active={page === 'ai'} on:click={() => (page = 'ai')}>AI</button>
       <button class:active={page === 'users'} on:click={() => (page = 'users')}>Users</button>
     </nav>
     <span class="dim">{user?.username}</span>
@@ -59,6 +61,8 @@
   <main class="wrap">
     {#if page === 'setup'}
       <Setup {setupComplete} />
+    {:else if page === 'ai'}
+      <Ai />
     {:else}
       <Users />
     {/if}

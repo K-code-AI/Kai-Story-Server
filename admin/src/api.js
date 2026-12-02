@@ -41,5 +41,35 @@ export const api = {
   storage: () => req('/api/v1/system/storage'),
   setStorage: (roots) => req('/api/v1/system/storage', { method: 'PUT', body: roots }),
   createAdmin: (username, password) => req('/api/v1/setup/admin', { method: 'POST', body: { username, password } }),
-  completeSetup: () => req('/api/v1/setup/complete', { method: 'POST' })
+  completeSetup: () => req('/api/v1/setup/complete', { method: 'POST' }),
+
+  // AI gateway
+  aiKinds: () => req('/api/v1/ai/kinds'),
+  providers: () => req('/api/v1/ai/providers'),
+  createProvider: (p) => req('/api/v1/ai/providers', { method: 'POST', body: p }),
+  deleteProvider: (id) => req(`/api/v1/ai/providers/${id}`, { method: 'DELETE' }),
+  profiles: () => req('/api/v1/ai/profiles'),
+  createProfile: (p) => req('/api/v1/ai/profiles', { method: 'POST', body: p }),
+  deleteProfile: (id) => req(`/api/v1/ai/profiles/${id}`, { method: 'DELETE' }),
+  probeProfile: (id) => req(`/api/v1/ai/profiles/${id}/probe`, { method: 'POST' }),
+  testProfile: (id, prompt) => req('/api/v1/ai/test', { method: 'POST', body: { profile_id: id, prompt } }),
+  tasks: () => req('/api/v1/ai/tasks'),
+  assignTask: (task, profileId) =>
+    req(`/api/v1/ai/tasks/${task}`, { method: 'PUT', body: { task, profile_id: profileId } }),
+  presets: () => req('/api/v1/ai/presets'),
+  upsertPreset: (name, params) => req('/api/v1/ai/presets', { method: 'POST', body: { name, params } }),
+  choosePreset: (task, name) => req(`/api/v1/ai/tasks/${task}/preset/${encodeURIComponent(name)}`, { method: 'PUT' }),
+  probeEndpoint: (base_url, api_key) => req('/api/v1/ai/probe', { method: 'POST', body: { base_url, api_key } }),
+
+  // runtime
+  tiers: () => req('/api/v1/runtime/tiers'),
+  llamacpp: () => req('/api/v1/runtime/llamacpp'),
+  createInstance: (i) => req('/api/v1/runtime/llamacpp/instances', { method: 'POST', body: i }),
+  startInstance: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}/start`, { method: 'POST' }),
+  stopInstance: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}/stop`, { method: 'POST' }),
+  deleteInstance: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}`, { method: 'DELETE' }),
+  instanceHealth: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}/health`),
+  downloadModel: (body) => req('/api/v1/runtime/models/download', { method: 'POST', body }),
+
+  events: (afterSeq) => req(`/api/v1/events?after_seq=${afterSeq}`)
 };

@@ -84,11 +84,99 @@
   }
 
   const fmtGb = (b) => (b / 1024 ** 3).toFixed(0) + ' GB';
+
+  // ---- Step 4: AI ----------------------------------------------------
+  let tiersData = $state(null);
+  let llama = $state(null);
+  let byo = $state({ base_url: '', api_key: '', result: null, adopted: '', chosenModel: '' });
+  let newInstance = $state({ id: '', name: '', model_ref: '', port: 8400, embedding: false });
+
+  async function loadStep4() {
+    try {
+      [tiersData, llama] = await Promise.all([api.tiers(), api.llamacpp()]);
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function downloadTier(t) {
+    error = '';
+    note = '';
+    try {
+      await api.downloadModel({ tier_id: t.id });
+      note = `Download started for “${t.model.label}” — watch AI → Recent jobs, then create the instance below.`;
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function downloadEmbedder() {
+    error = '';
+    try {
+      await api.downloadModel({
+        hf_repo: tiersData.embedding.hf_repo,
+        hf_file: tiersData.embedding.hf_file,
+        embedding: true,
+      });
+      note = 'Embedding model download started (needed for memory).';
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function byoProbe() {
+    byo.result = null;
+    error = '';
+    try {
+      byo.result = await api.probeEndpoint(byo.base_url.trim(), byo.api_key || null);
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function byoAdopt() {
+    error = '';
+    try {
+      const name = `byo-${Date.now().toString(36)}`;
+      await api.createProvider({
+        kind: 'openai_compat',
+        name,
+        base_url: byo.base_url.trim(),
+        api_key: byo.api_key || null,
+      });
+      const models = byo.result?.models || [];
+      const model = byo.chosenModel || models[0];
+      if (!model) throw new Error('No models were listed — add the profile manually on the AI page.');
+      const provider = (await api.providers()).find((p) => p.name === name);
+      const profile = await api.createProfile({ provider_id: provider.id, model_id: model });
+      for (const task of ['narrative', 'dialogue', 'summarize', 'worldgen', 'extraction']) {
+        try {
+          await api.assignTask(task, profile.id);
+        } catch {
+          /* one failing task must not abort the rest */
+        }
+      }
+      byo.adopted = `“${model}” is now wired to all chat tasks. Memory (embeddings) still needs an embedding model.`;
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function instanceAction(fn, msg) {
+    error = '';
+    try {
+      await fn();
+      note = msg;
+      llama = await api.llamacpp();
+    } catch (e) {
+      error = e.message;
+    }
+  }
 </script>
 
 <h2>Setup wizard</h2>
 <p class="dim">
-  Steps 4–7 (AI, pictures, memory, play) arrive with M1/M4/M5.
+  Steps 5–7 (pictures, memory, play QR) arrive with M4/M5.
   Status: <strong>{setupComplete ? 'complete ✓' : 'in progress'}</strong>
 </p>
 
@@ -144,6 +232,104 @@
 {/if}
 
 <section class="card">
+  <h3>4 · AI — pick how the story gets told</h3>
+  <button onclick={loadStep4} disabled={busy}>Load AI options</button>
+
+  {#if byo.adopted}<p class="ok-text">{byo.adopted}</p>{/if}
+
+  {#if tiersData}
+    <h4 class="sub">Use my GPU — curated uncensored tiers</h4>
+    <div class="tiers">
+      {#each tiersData.tiers as t (t.id)}
+        <div class="tier" class:unfit={!t.fits}>
+          <div class="tier-head">
+            <strong>{t.label}</strong>
+            {#if t.fits}
+              <span class="ok-text">fits ✓</span>
+            {:else}
+              <span class="error-text" title={t.fit_reason}>tight</span>
+            {/if}
+          </div>
+          <div class="dim small">{t.model.label}</div>
+          <div class="dim small">
+            ~{(t.model.size_mb / 1024).toFixed(1)} GB file · ~{(t.estimates.vram_mb / 1024).toFixed(0)} GB VRAM ·
+            {t.estimates.tok_per_sec[0]}–{t.estimates.tok_per_sec[1]} tok/s
+          </div>
+          <ul class="pros"><li>{t.pros.join(' · ')}</li></ul>
+          <ul class="cons"><li>{t.cons.join(' · ')}</li></ul>
+          <button onclick={() => downloadTier(t)}>Download</button>
+        </div>
+      {/each}
+    </div>
+    <p class="dim small">
+      Memory also wants a small embedding model (~{tiersData.embedding.size_mb} MB):
+      <button class="link" onclick={downloadEmbedder}>download {tiersData.embedding.label}</button>
+    </p>
+
+    <h4 class="sub">…or bring your own endpoint (OpenAI-compatible)</h4>
+    <label>
+      <span class="dim">Base URL — e.g. https://openrouter.ai/api/v1 or http://192.168.1.20:8080/v1</span>
+      <input bind:value={byo.base_url} placeholder="https://…/v1" />
+    </label>
+    <label>
+      <span class="dim">API key (optional, stored encrypted)</span>
+      <input type="password" bind:value={byo.api_key} />
+    </label>
+    <button onclick={byoProbe} disabled={!byo.base_url.trim()}>Probe endpoint</button>
+    {#if byo.result}
+      {#if byo.result.ok}
+        <p class="ok-text">Reachable — {byo.result.models.length} model(s). Test reply: “{byo.result.test_text ?? byo.result.test_error ?? '—'}”</p>
+        <label>
+          <span class="dim">Model to adopt</span>
+          <select bind:value={byo.chosenModel}>
+            {#each byo.result.models as m (m)}<option value={m}>{m}</option>{/each}
+          </select>
+        </label>
+        <button class="primary" onclick={byoAdopt}>Adopt & wire all tasks</button>
+      {:else}
+        <p class="error-text">Probe failed: {byo.result.error}</p>
+      {/if}
+    {/if}
+  {/if}
+
+  {#if llama}
+    <h4 class="sub">Local runtime (llama.cpp)</h4>
+    <p class="dim small">
+      Binary: {llama.binary.installed ? llama.binary.path : 'not installed — set one with Admin → AI or KAI_LLAMA_BIN'}
+    </p>
+    {#each llama.instances as inst (inst.id)}
+      <div class="row-line">
+        <span>
+          <strong>{inst.name}</strong>
+          <span class="dim">· :{inst.port} · {inst.state}{inst.last_error ? ` — ${inst.last_error}` : ''}</span>
+        </span>
+        <span class="row-actions">
+          <button onclick={() => instanceAction(() => api.startInstance(inst.id), 'Start requested')}>Start</button>
+          <button onclick={() => instanceAction(() => api.stopInstance(inst.id), 'Stopped')}>Stop</button>
+          <button class="danger" onclick={() => instanceAction(() => api.deleteInstance(inst.id), 'Instance removed')}>Remove</button>
+        </span>
+      </div>
+    {/each}
+    <div class="form-grid">
+      <input placeholder="instance id (e.g. story)" bind:value={newInstance.id} />
+      <input placeholder="display name" bind:value={newInstance.name} />
+      <input placeholder="model ref (models:file.gguf — see download job)" bind:value={newInstance.model_ref} />
+      <button
+        class="primary"
+        disabled={!newInstance.id || !newInstance.model_ref}
+        onclick={() =>
+          instanceAction(
+            () => api.createInstance({ ...newInstance, port: Number(newInstance.port) || 8400 }),
+            'Instance created'
+          )}
+      >
+        Create instance
+      </button>
+    </div>
+  {/if}
+</section>
+
+<section class="card">
   <h3>7 · Finish</h3>
   <button class="primary" onclick={finish} disabled={busy}>Mark setup complete</button>
 </section>
@@ -151,8 +337,26 @@
 <style>
   h2 { font-size: 1.2rem; }
   h3 { margin-top: 0; font-size: 1rem; }
+  h4.sub { margin: 14px 0 6px; font-size: 0.9rem; color: var(--text-dim); }
   label { display: block; margin: 8px 0; }
   label span { display: block; font-size: 0.8rem; margin-bottom: 3px; }
   input { width: 100%; }
   table { margin-top: 10px; }
+  .tiers { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .tier {
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 10px 12px; background: var(--bg-row); font-size: 0.85rem;
+  }
+  .tier.unfit { opacity: 0.55; }
+  .tier-head { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .small { font-size: 0.78rem; }
+  .pros, .cons { margin: 4px 0; padding-left: 0; list-style: none; }
+  .pros li { color: var(--ok); }
+  .cons li { color: var(--text-dim); }
+  .link { background: none; border: none; color: var(--accent); text-decoration: underline; padding: 0; }
+  .row-line { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .row-actions { display: flex; gap: 6px; }
+  .row-line button, .form-grid button { padding: 4px 10px; font-size: 0.8rem; }
+  .form-grid { display: grid; gap: 8px; margin-top: 10px; }
+  select { background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; width: 100%; }
 </style>
