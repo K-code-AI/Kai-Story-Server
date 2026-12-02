@@ -15,11 +15,15 @@ class UserOut(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=512)
+    # PWA clients (cross-origin, no cookies) ask for a bearer token here.
+    issue_token: bool = False
+    token_name: str = Field(default="client", max_length=64)
 
 
 class LoginResponse(BaseModel):
     user: UserOut
     expires_hint_days: int
+    access_token: str | None = None
 
 
 class AdminCreateRequest(BaseModel):

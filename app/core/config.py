@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     session_ttl_days: int = 14
     token_prefix: str = "kas_"
     token_ttl_days: int = 365
+    # CORS for LAN PWA clients. Echo any origin with credentials on private
+    # networks; M6 security pass narrows this to an explicit allow-list.
+    cors_allow_origin_regex: str = r".*"
 
     @property
     def db_path(self) -> Path:

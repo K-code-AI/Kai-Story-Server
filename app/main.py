@@ -7,6 +7,7 @@ Docs:       http://<host>:<port>/docs   (OpenAPI contract for Client + Admin)
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -84,6 +85,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         run_migrations(engine)
 
     install_error_handlers(application)
+
+    from fastapi.middleware.cors import CORSMiddleware
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=settings.cors_allow_origin_regex,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
     application.include_router(api_router)
     application.include_router(ws_router)
 
@@ -124,6 +136,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     }
                 },
             )
+
+    # Player PWA: served at / when a built Client bundle is present
+    # (scripts/sync-client.sh copies ../Kai-Story-Client/build here).
+    # This is what the setup wizard's QR code will point to. Registered last
+    # so /api, /ws, /docs, /admin and /healthz always win.
+    client_dist = Path(
+        os.environ.get(
+            "KAI_CLIENT_DIST", str(Path(__file__).resolve().parent.parent / "web" / "client")
+        )
+    )
+    if client_dist.exists():
+
+        @application.get("/{path_of_page:path}", include_in_schema=False)
+        def client_spa(path_of_page: str):
+            candidate = (client_dist / path_of_page).resolve()
+            if (
+                path_of_page
+                and candidate.is_file()
+                and candidate.is_relative_to(client_dist.resolve())
+            ):
+                return FileResponse(candidate)
+            return FileResponse(client_dist / "index.html")
 
     return application
 

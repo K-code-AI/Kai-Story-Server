@@ -113,6 +113,34 @@ def test_disable_user_revokes_everything(bootstrapped_client):
         )
 
 
+def test_login_can_issue_bearer_token(bootstrapped_client):
+    fresh = TestClient(bootstrapped_client.app)
+    with fresh:
+        res = fresh.post(
+            "/api/v1/auth/login",
+            json={
+                "username": "admin",
+                "password": "supersecret123",
+                "issue_token": True,
+                "token_name": "phone-pwa",
+            },
+        )
+        assert res.status_code == 200
+        token = res.json()["access_token"]
+        assert token and token.startswith("kas_")
+        me = fresh.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 200
+
+
+def test_cors_echoes_origin(bootstrapped_client):
+    res = bootstrapped_client.options(
+        "/api/v1/system/info",
+        headers={"Origin": "http://192.168.1.50:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert res.status_code == 200
+    assert res.headers.get("access-control-allow-origin") == "http://192.168.1.50:5173"
+
+
 def test_cannot_disable_last_admin(bootstrapped_client):
     c = bootstrapped_client
     users = c.get("/api/v1/users", headers=admin_headers(c)).json()

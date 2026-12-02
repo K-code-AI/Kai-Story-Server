@@ -51,11 +51,17 @@ def login(body: LoginRequest, request: Request, db: Db, response: Response) -> L
     _, session_token = create_session(
         db, user, request.app.state.settings, user_agent=request.headers.get("user-agent")
     )
+    access_token: str | None = None
+    if body.issue_token:
+        _, access_token = create_auth_token(
+            db, user, request.app.state.settings, name=body.token_name
+        )
     db.commit()
     _set_session_cookie(response, session_token, request)
     return LoginResponse(
         user=UserOut.model_validate(user, from_attributes=True),
         expires_hint_days=request.app.state.settings.session_ttl_days,
+        access_token=access_token,
     )
 
 
