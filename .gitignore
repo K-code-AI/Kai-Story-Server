@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+kai-home/
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+admin/node_modules/
+admin/dist/
+.DS_Store

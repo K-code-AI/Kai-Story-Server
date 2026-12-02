@@ -1,0 +1,143 @@
+"""Kai-Story Server application factory.
+
+Run (dev):  ./run.sh            — or —  python -m app.main
+Docs:       http://<host>:<port>/docs   (OpenAPI contract for Client + Admin)
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse
+
+import app as app_pkg
+from app.api.v1 import api_router
+from app.api.ws import router as ws_router
+from app.core.config import Settings, get_settings
+from app.core.errors import install_error_handlers
+from app.core.ws import EventBus
+from app.db.engine import make_engine, make_session_factory
+from app.storage.roots import StorageRoots
+
+log = logging.getLogger("kai")
+
+OPENAPI_TAGS = [
+    {"name": "system", "description": "Info, preflight, storage roots, setup wizard"},
+    {"name": "auth", "description": "Login, sessions, bearer tokens"},
+    {"name": "users", "description": "User administration"},
+    {"name": "stories", "description": "Story browsing/playing (M2)"},
+    {"name": "events", "description": "Durable event log (WS replay fallback)"},
+    {"name": "ws", "description": "Realtime stream"},
+]
+
+
+def run_migrations(engine) -> None:
+    """Apply Alembic migrations programmatically at startup."""
+    from alembic import command
+    from alembic.config import Config
+
+    ini = Path(__file__).resolve().parent.parent / "alembic.ini"
+    cfg = Config(str(ini))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parent / "db" / "migrations"))
+    cfg.attributes["configure_engine"] = engine
+    command.upgrade(cfg, "head")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        bus.attach_loop()
+        log.info(
+            "Kai-Story %s up — home=%s db=%s",
+            app_pkg.__version__,
+            settings.home,
+            settings.db_path,
+        )
+        yield
+
+    application = FastAPI(
+        title="Kai-Story Server",
+        version=app_pkg.__version__,
+        description="Self-hosted AI storytelling platform — the Server product.",
+        openapi_tags=OPENAPI_TAGS,
+        lifespan=lifespan,
+    )
+
+    # State
+    engine = make_engine(settings.db_path)
+    application.state.settings = settings
+    application.state.engine = engine
+    application.state.session_factory = make_session_factory(engine)
+    application.state.storage_roots = StorageRoots.load(
+        settings.storage_config_path, settings.home
+    )
+    application.state.storage_roots.ensure_dirs()
+    bus = EventBus()
+    application.state.event_bus = bus
+
+    if settings.run_migrations:
+        run_migrations(engine)
+
+    install_error_handlers(application)
+    application.include_router(api_router)
+    application.include_router(ws_router)
+
+    @application.get("/healthz", tags=["system"])
+    def healthz() -> dict:
+        return {"status": "ok", "version": app_pkg.__version__}
+
+    # Admin SPA: served from a built bundle when present (built from admin/).
+    admin_dist = Path(__file__).resolve().parent.parent / "admin" / "dist"
+    if admin_dist.exists():
+
+        @application.get("/admin/{path_of_page:path}", include_in_schema=False)
+        def admin_spa(path_of_page: str):
+            candidate = (admin_dist / path_of_page).resolve()
+            if (
+                path_of_page
+                and candidate.is_file()
+                and candidate.is_relative_to(admin_dist.resolve())
+            ):
+                return FileResponse(candidate)
+            return FileResponse(admin_dist / "index.html")
+
+        @application.get("/admin", include_in_schema=False)
+        def admin_root():
+            return FileResponse(admin_dist / "index.html")
+
+    else:
+
+        @application.get("/admin", include_in_schema=False)
+        def admin_missing():
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "code": "admin_not_built",
+                        "message": "Admin SPA not built yet (admin/ build pending)",
+                        "details": None,
+                    }
+                },
+            )
+
+    return application
+
+
+app = create_app()
+
+
+def main() -> None:
+    import uvicorn
+
+    settings = get_settings()
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run("app.main:app", host=settings.host, port=settings.port, reload=False)
+
+
+if __name__ == "__main__":
+    main()

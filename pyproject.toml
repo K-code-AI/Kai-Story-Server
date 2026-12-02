@@ -1,0 +1,10 @@
+[project]
+name = "kai-story-server"
+version = "0.0.1"
+description = "Kai-Story — self-hosted AI storytelling platform (Server)"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"

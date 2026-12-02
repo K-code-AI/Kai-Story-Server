@@ -1,0 +1,66 @@
+"""Test fixtures: isolated KAI_HOME per test, migrations applied for real."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def home(tmp_path, monkeypatch):
+    home_dir = tmp_path / "kai-home"
+    monkeypatch.setenv("KAI_HOME", str(home_dir))
+    import app.core.config as config_mod
+
+    config_mod.get_settings.cache_clear()
+    yield home_dir
+    config_mod.get_settings.cache_clear()
+
+
+@pytest.fixture()
+def app_obj(home):
+    from app.core.config import Settings
+    from app.main import create_app
+
+    settings = Settings(home=home, run_migrations=True, cookie_secure=False)
+    return create_app(settings)
+
+
+@pytest.fixture()
+def client(app_obj):
+    with TestClient(app_obj) as c:
+        yield c
+
+
+def bootstrap(client, username="admin", password="supersecret123"):
+    """Run wizard steps 2–3: choose roots, create admin, complete setup.
+
+    Returns the bearer token of the admin (for WS / API tests)."""
+    roots_dir = client.app.state.settings.home.parent / "chosen-roots"
+    res = client.put(
+        "/api/v1/system/storage",
+        json={
+            "data": str(roots_dir / "data"),
+            "models": str(roots_dir / "models"),
+            "comfyui": str(roots_dir / "comfyui"),
+        },
+    )
+    assert res.status_code == 200, res.text
+    res = client.post(
+        "/api/v1/setup/admin", json={"username": username, "password": password}
+    )
+    assert res.status_code == 201, res.text
+    # session cookie is set on this client now; also mint a bearer token
+    res = client.post("/api/v1/auth/tokens", json={"name": "test"})
+    assert res.status_code == 201, res.text
+    token = res.json()["token"]
+    res = client.post("/api/v1/setup/complete")
+    assert res.status_code == 200, res.text
+    return token
+
+
+@pytest.fixture()
+def bootstrapped_client(client):
+    token = bootstrap(client)
+    client.admin_token = token  # type: ignore[attr-defined]
+    return client

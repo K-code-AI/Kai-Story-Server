@@ -1,0 +1,143 @@
+"""System endpoints: info, preflight, storage roots, setup wizard (steps 1–3)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import APIRouter, Request, Response
+
+import app
+from app.auth.deps import AdminOrSetup, Db, has_users
+from app.auth.security import USERNAME_RE, create_session, hash_password
+from app.core.errors import ApiError, conflict
+from app.db.models import User
+from app.setupmod.preflight import run_preflight
+from app.setupmod.state import (
+    has_admin,
+    is_complete,
+    set_complete,
+    wizard_status,
+)
+from app.api.v1.schemas import (
+    SetupAdminRequest,
+    StorageRootsIn,
+    UserOut,
+)
+
+router = APIRouter(tags=["system"])
+
+
+def _roots(request: Request):
+    return request.app.state.storage_roots
+
+
+def _roots_all_chosen(request: Request) -> bool:
+    return all(spec.chosen for spec in _roots(request).roots.values())
+
+
+@router.get("/system/info")
+def system_info(db: Db) -> dict:
+    return {
+        "name": "Kai-Story Server",
+        "version": app.__version__,
+        "setup_complete": is_complete(db),
+        "has_users": has_users(db),
+    }
+
+
+@router.post("/system/preflight")
+def preflight(request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    """Run the hardware probe. Public before bootstrap, admin after."""
+    report = run_preflight(_roots(request).root_path("data"))
+    return report
+
+
+@router.get("/system/storage")
+def get_storage(request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    report = _roots(request).report()
+    report["roots_all_chosen"] = _roots_all_chosen(request)
+    return report
+
+
+@router.put("/system/storage")
+def set_storage(
+    body: StorageRootsIn, request: Request, db: Db, admin: AdminOrSetup
+) -> dict:
+    """Choose/move storage roots (wizard step 2; Admin→Storage later).
+
+    M0 validates writability and persists. The guided relocation wizard
+    (copy + checksum + atomic switch) lands in M3 with the model library.
+    """
+    roots = _roots(request)
+    updates = {
+        name: value
+        for name, value in (
+            ("data", body.data),
+            ("models", body.models),
+            ("comfyui", body.comfyui),
+        )
+        if value is not None
+    }
+    if not updates:
+        raise ApiError("no_roots", "Provide at least one root path to set")
+    for name, path in updates.items():
+        roots.validate_root_path(name, __import__("pathlib").Path(path))
+    for name, path in updates.items():
+        roots.roots[name].chosen = True
+    roots.save()
+    roots.ensure_dirs()
+    return roots.report()
+
+
+@router.get("/setup/status")
+def setup_status(request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    return wizard_status(db, storage_roots_ok=_roots_all_chosen(request))
+
+
+@router.post("/setup/admin", status_code=201)
+def create_first_admin(
+    body: SetupAdminRequest,
+    request: Request,
+    db: Db,
+    response: Response,
+) -> dict:
+    """Wizard step 3: bootstrap the first admin. Only possible with zero users."""
+    if has_users(db):
+        raise conflict("already_bootstrapped", "Users exist; use /auth/login")
+    if not USERNAME_RE.match(body.username):
+        raise ApiError(
+            "invalid_username",
+            "Username must be 3-63 chars: letters, digits, dots, dashes, underscores",
+        )
+    user = User(
+        username=body.username, password_hash=hash_password(body.password), role="admin"
+    )
+    db.add(user)
+    db.flush()
+    _, session_token = create_session(db, user, request.app.state.settings)
+    db.commit()
+    _set_session_cookie(response, session_token, request)
+    return {"user": UserOut.model_validate(user, from_attributes=True).model_dump()}
+
+
+@router.post("/setup/complete")
+def complete_setup(request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    if not _roots_all_chosen(request):
+        raise ApiError("storage_not_chosen", "Choose all storage roots first")
+    if not has_admin(db):
+        raise ApiError("no_admin", "Create the admin account first")
+    set_complete(db, True)
+    return {"setup_complete": True}
+
+
+def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+    settings = request.app.state.settings
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        max_age=settings.session_ttl_days * 86400,
+        path="/",
+    )
