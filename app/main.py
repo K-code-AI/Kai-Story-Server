@@ -93,6 +93,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.run_migrations:
         run_migrations(engine)
 
+    # Seed the curated presets from the plan once (editable afterwards).
+    from app.db.models import Preset as _Preset
+
+    _PRESET_SEEDS = {
+        "Creative Writing": {"temperature": 1.1, "top_p": 0.95, "min_p": 0.05, "typical_p": 0.95},
+        "Roleplay": {"temperature": 1.0, "top_p": 0.9, "frequency_penalty": 0.3, "min_p": 0.03},
+        "Character Dialogue": {"temperature": 1.15, "top_p": 0.85, "frequency_penalty": 0.4},
+        "Consistent Narrative": {"temperature": 0.75, "top_p": 0.9, "min_p": 0.05},
+        "Experimental": {"temperature": 1.4, "top_p": 1.0, "top_k": 150, "typical_p": 0.8},
+    }
+    with application.state.session_factory() as db:
+        existing = {p.name for p in db.query(_Preset).all()}
+        for name, params in _PRESET_SEEDS.items():
+            if name not in existing:
+                db.add(_Preset(name=name, params=params, is_system=True))
+        db.commit()
+
     # Managed llama.cpp runtime (configs persist; processes do not auto-start).
     from app.runtime.llamacpp import LlamaCppManager
 

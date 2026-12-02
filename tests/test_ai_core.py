@@ -121,12 +121,12 @@ def test_preset_overrides_profile_but_caps_filter(bootstrapped_client):
         db.add(TaskAssignment(task="narrative", profile_id=profile.id))
         db.add(
             Preset(
-                name="Creative Writing",
+                name="Test Preset",
                 params={"temperature": 1.2, "min_p": 0.05},  # min_p unsupported
             )
         )
         db.commit()
-        set_active_preset(db, "narrative", "Creative Writing")
+        set_active_preset(db, "narrative", "Test Preset")
 
     gw = make_gateway(c.app)
     with c.app.state.session_factory() as db:
