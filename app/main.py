@@ -19,6 +19,7 @@ from app.api.v1 import api_router
 from app.api.ws import router as ws_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
+from app.core.secrets import SecretStore
 from app.core.ws import EventBus
 from app.db.engine import make_engine, make_session_factory
 from app.storage.roots import StorageRoots
@@ -74,6 +75,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = settings
     application.state.engine = engine
     application.state.session_factory = make_session_factory(engine)
+    application.state.secret_store = SecretStore(
+        settings.secret_key_path, settings.home / "secrets.json"
+    )
+    from app.ai.gateway import Gateway
+
+    application.state.gateway = Gateway(application.state.session_factory, application.state.secret_store)
     application.state.storage_roots = StorageRoots.load(
         settings.storage_config_path, settings.home
     )

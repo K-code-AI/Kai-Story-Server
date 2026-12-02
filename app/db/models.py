@@ -104,3 +104,73 @@ class ServerEvent(Base):
     type: Mapped[str] = mapped_column(String(64), index=True)
     payload: Mapped[Any] = mapped_column(JSON, default=dict)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---------------------------------------------------------------------------
+# AI layer (M1)
+# ---------------------------------------------------------------------------
+
+
+class AiProvider(Base):
+    """A configured AI backend source. Secrets are referenced by name only —
+    the value lives in the encrypted SecretStore, never in the DB."""
+
+    __tablename__ = "ai_providers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))  # openai_compat|anthropic|gemini|llamacpp|mock
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    base_url: Mapped[str | None] = mapped_column(String(256), default=None)
+    secret_name: Mapped[str | None] = mapped_column(String(64), default=None)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    profiles: Mapped[list[ModelProfile]] = relationship(
+        back_populates="provider", cascade="all, delete-orphan"
+    )
+
+
+class ModelProfile(Base):
+    """A model on a provider, with detected/declared capabilities and
+    default sampling params (precedence layer 1)."""
+
+    __tablename__ = "model_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_id: Mapped[int] = mapped_column(
+        ForeignKey("ai_providers.id", ondelete="CASCADE"), index=True
+    )
+    model_id: Mapped[str] = mapped_column(String(191))
+    family: Mapped[str | None] = mapped_column(String(64), default=None)
+    caps: Mapped[Any] = mapped_column(JSON, default=dict)
+    params: Mapped[Any] = mapped_column(JSON, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_probe: Mapped[Any] = mapped_column(JSON, default=None)
+    probed_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+
+    provider: Mapped[AiProvider] = relationship(back_populates="profiles")
+
+
+class TaskAssignment(Base):
+    """Task → model profile routing (spec §3.1 task-specific models)."""
+
+    __tablename__ = "task_assignments"
+
+    task: Mapped[str] = mapped_column(String(32), primary_key=True)
+    profile_id: Mapped[int] = mapped_column(
+        ForeignKey("model_profiles.id", ondelete="CASCADE"), index=True
+    )
+
+
+class Preset(Base):
+    """Editable sampling presets, optionally task-scoped (precedence layer 2)."""
+
+    __tablename__ = "presets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    task: Mapped[str | None] = mapped_column(String(32), default=None)
+    params: Mapped[Any] = mapped_column(JSON, default=dict)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False)
