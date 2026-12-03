@@ -308,13 +308,19 @@ def list_assets(
 ) -> list[dict[str, Any]]:
     # Filtered in Python: `engines` is a JSON list and one person's library is
     # hundreds of rows, so an index here would cost more than it saves.
+    # `engine="none"` is the useful opposite of a name — the shelf of things
+    # nothing can load is the one an admin needs when disk runs short.
     stmt = select(ModelAsset).order_by(ModelAsset.display_name, ModelAsset.id)
     rows = list(db.scalars(stmt))
     out = []
     for asset in rows:
+        engines = list(asset.engines or [])
         if fmt and asset.format != fmt:
             continue
-        if engine and engine not in list(asset.engines or []):
+        if engine == "none":
+            if engines:
+                continue
+        elif engine and engine not in engines:
             continue
         out.append(asset_out(asset, roots))
     return out

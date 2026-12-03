@@ -70,7 +70,18 @@ def preview(request: Request, admin: AdminUser, body: PreviewIn) -> dict:
     """
     path = Path(body.path)
     if not path.is_file():
-        return {"path": str(path), "error": "there is no file at that path", "format": "unknown"}
+        # Same shape as a real answer: a caller should not have to special-case
+        # the response of a typo.
+        return {
+            "path": str(path),
+            "format": "unknown",
+            "engines": [],
+            "quant": None,
+            "inspected": False,
+            "notes": ["there is no file at that path"],
+            "meta": {},
+            "size_bytes": 0,
+        }
     out = formats.describe(path)
     out["path"] = str(path)
     out["size_bytes"] = path.stat().st_size

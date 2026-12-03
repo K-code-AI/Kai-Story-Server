@@ -8,6 +8,11 @@ export class ApiError extends Error {
   }
 }
 
+function qs(params) {
+  const pairs = Object.entries(params).filter(([, v]) => v !== '' && v != null);
+  return pairs.length ? `?${new URLSearchParams(pairs).toString()}` : '';
+}
+
 async function req(path, { method = 'GET', body } = {}) {
   const res = await fetch(path, {
     method,
@@ -70,6 +75,19 @@ export const api = {
   deleteInstance: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}`, { method: 'DELETE' }),
   instanceHealth: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}/health`),
   downloadModel: (body) => req('/api/v1/runtime/models/download', { method: 'POST', body }),
+
+  // model library
+  libraryAssets: (params = {}) => req(`/api/v1/library/assets${qs(params)}`),
+  libraryAsset: (id) => req(`/api/v1/library/assets/${id}`),
+  libraryReport: () => req('/api/v1/library/report'),
+  libraryScan: (root) => req('/api/v1/library/scan', { method: 'POST', body: { root } }),
+  libraryPreview: (path) => req('/api/v1/library/preview', { method: 'POST', body: { path } }),
+  libraryPlace: (id, root, path) =>
+    req(`/api/v1/library/assets/${id}/place`, { method: 'POST', body: { root, path } }),
+  libraryForget: (id, deleteFiles = false) =>
+    req(`/api/v1/library/assets/${id}${qs({ delete_files: deleteFiles || undefined })}`, {
+      method: 'DELETE'
+    }),
 
   events: (afterSeq) => req(`/api/v1/events?after_seq=${afterSeq}`)
 };

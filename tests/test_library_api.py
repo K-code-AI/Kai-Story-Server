@@ -203,7 +203,10 @@ def test_a_preview_describes_a_file_without_cataloguing_it(admin, tmp_path):
     missing = admin.post(
         "/api/v1/library/preview", headers=h(admin), json={"path": str(tmp_path / "nope.gguf")}
     ).json()
-    assert missing["format"] == "unknown" and missing["error"]
+    # A typo gets the same shape as an answer, so the caller never has to
+    # branch on "did I get a description or an error".
+    assert missing["format"] == "unknown" and missing["engines"] == []
+    assert missing["notes"] == ["there is no file at that path"]
 
 
 def test_forgetting_a_model_keeps_its_bytes_until_asked(admin):
@@ -235,10 +238,13 @@ def test_assets_can_be_filtered_by_the_engine_that_can_load_them(admin):
     base = models(admin)
     story_model(base)
     write_safetensors(base, "vae-ft-mage.safetensors", ["vae.decoder.weight"])
+    (base / "legacy.ckpt").write_bytes(b"\x80\x02cos")
     scan(admin)
-    assert len(assets(admin)) == 2
+    assert len(assets(admin)) == 3
     assert [a["format"] for a in assets(admin, engine="llamacpp")] == ["gguf"]
     assert [a["format"] for a in assets(admin, fmt="vae")] == ["vae"]
+    # The other useful question: what is taking space and can never be loaded.
+    assert [a["format"] for a in assets(admin, engine="none")] == ["torch-archive"]
     assert assets(admin, engine="llamacpp", fmt="vae") == []
 
 
