@@ -333,3 +333,30 @@ def test_the_story_page_carries_the_scene_of_each_turn(bootstrapped_client):
         outline(c, sid)["chapters"][0]["scenes"][0]["id"],
         opened["id"],
     ]
+
+
+def test_the_shelf_says_where_each_story_stands(bootstrapped_client):
+    """Resume-first is a shelf feature: the tile has to carry "Chapter 2 ·
+    Scene 3" without the client fetching every story to find out."""
+    c = bootstrapped_client
+    with scripted(c, *([reply()] * 3)):
+        quiet = new_story(c, title="Quiet")
+        busy = new_story(c, title="Busy")
+        c.post(f"/api/v1/stories/{busy}/scenes", headers=h(c), json={"title": "The quay"})
+        play(c, busy)
+
+    items = {s["title"]: s for s in c.get("/api/v1/stories", headers=h(c)).json()["items"]}
+    assert items["Quiet"]["progress"] == {
+        "chapter": 1,
+        "chapter_title": "Chapter 1",
+        "scene": 1,
+        "scene_title": None,
+        "scene_location": None,
+        "turns": 1,
+    }
+    assert items["Busy"]["progress"]["scene"] == 2
+    assert items["Busy"]["progress"]["scene_title"] == "The quay"
+    assert items["Busy"]["progress"]["turns"] == 2
+    assert c.get(f"/api/v1/stories/{busy}", headers=h(c)).json()["story"]["progress"] == (
+        items["Busy"]["progress"]
+    )

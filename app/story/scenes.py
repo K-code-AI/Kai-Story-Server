@@ -151,6 +151,11 @@ def open_scene(
 
 
 def close_scene(db: Session, scene: Scene | None) -> Scene | None:
+    if scene is not None and not isinstance(scene, Scene):
+        # Handing this a Story instead used to fail quietly: the write landed on
+        # the story row, the scene stayed open, and the story vanished from the
+        # shelf because its status now said "closed".
+        raise TypeError(f"close_scene takes a Scene, not a {type(scene).__name__}")
     if scene is None or scene.status == "closed":
         return scene
     scene.status = "closed"
@@ -160,6 +165,8 @@ def close_scene(db: Session, scene: Scene | None) -> Scene | None:
 
 
 def close_chapter(db: Session, chapter: Chapter | None) -> Chapter | None:
+    if chapter is not None and not isinstance(chapter, Chapter):
+        raise TypeError(f"close_chapter takes a Chapter, not a {type(chapter).__name__}")
     if chapter is None:
         return None
     for scene in db.scalars(
@@ -224,6 +231,79 @@ def progress(db: Session, story_id: int) -> dict[str, Any]:
         "scene_location": scene.location if scene else None,
         "turns": turns,
     }
+
+
+def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """`progress()` for a whole shelf of stories, in two queries.
+
+    A library tile says "Chapter 2 · Scene 3". Asking for that one story at a
+    time would turn thirty saves into a hundred queries on a server that may be
+    a Pi, so the rules from `progress()` are replayed here in plain Python over
+    one pass of rows: the chapter holding the open scene wins, otherwise the
+    highest position. Same answers, one round trip, because both read the same
+    rows the same way.
+    """
+    ids = [i for i in dict.fromkeys(story_ids) if i is not None]
+    if not ids:
+        return {}
+
+    rows = db.execute(
+        select(
+            Scene.story_id,
+            Scene.position,
+            Scene.title,
+            Scene.location,
+            Scene.status,
+            Chapter.position,
+            Chapter.title,
+        )
+        .join(Chapter, Scene.chapter_id == Chapter.id)
+        .where(Scene.story_id.in_(ids))
+        .order_by(Scene.id)
+    ).all()
+    turn_counts = dict(
+        db.execute(
+            select(StoryTurn.story_id, func.count(StoryTurn.id))
+            .where(StoryTurn.story_id.in_(ids))
+            .group_by(StoryTurn.story_id)
+        ).all()
+    )
+
+    highest: dict[int, tuple[int, str]] = {}
+    opened: dict[int, tuple[int, str, dict[str, Any]]] = {}
+    for story_id, position, title, location, status, chapter_pos, chapter_title in rows:
+        if chapter_pos >= highest.get(story_id, (0, ""))[0]:
+            highest[story_id] = (chapter_pos, chapter_title)
+        if status == "open":
+            # Rows come back oldest first, so the last open one is the current beat.
+            opened[story_id] = (
+                chapter_pos,
+                chapter_title,
+                {
+                    "scene": position,
+                    "scene_title": title,
+                    "scene_location": location,
+                },
+            )
+
+    result: dict[int, dict[str, Any]] = {}
+    for story_id in ids:
+        chapter_pos, chapter_title = highest.get(story_id, (0, None))
+        where = {
+            "chapter": chapter_pos,
+            "chapter_title": chapter_title,
+            "scene": 0,
+            "scene_title": None,
+            "scene_location": None,
+            "turns": turn_counts.get(story_id, 0),
+        }
+        if story_id in opened:
+            chapter_pos, chapter_title, scene = opened[story_id]
+            where["chapter"] = chapter_pos
+            where["chapter_title"] = chapter_title
+            where.update(scene)
+        result[story_id] = where
+    return result
 
 
 def outline(db: Session, story_id: int) -> list[dict[str, Any]]:

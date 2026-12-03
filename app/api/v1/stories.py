@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.auth.deps import CurrentUser, Db
 from app.core.errors import forbidden, not_found
 from app.db.models import Story, StoryTurn
+from app.story import scenes
 from app.story.engine import play_turn
 
 router = APIRouter(prefix="/stories", tags=["stories"])
@@ -67,7 +68,9 @@ class TurnCreate(BaseModel):
     action: str | None = Field(default=None, max_length=4000)  # None = opening
 
 
-def _story_out(s: Story, last_line: str | None = None) -> dict:
+def _story_out(
+    s: Story, last_line: str | None = None, progress: dict | None = None
+) -> dict:
     return {
         "id": s.id,
         "title": s.title,
@@ -83,6 +86,9 @@ def _story_out(s: Story, last_line: str | None = None) -> dict:
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
         "last_line": last_line,
+        # Null when the caller did not ask: a shelf needs it, a save response
+        # does not, and guessing it would cost a query nobody wanted.
+        "progress": progress,
     }
 
 
@@ -121,7 +127,9 @@ def list_stories(user: CurrentUser, db: Db) -> dict:
     stories = list(
         db.execute(stmt.order_by(Story.updated_at.desc(), Story.id.desc())).scalars()
     )
-    # One cheap last-line lookup per story.
+    # One cheap last-line lookup per story; the shelf position comes in one
+    # batched pass instead, because that one grows with every chapter.
+    progresses = scenes.progress_many(db, [s.id for s in stories])
     out = []
     for s in stories:
         last = db.execute(
@@ -130,7 +138,7 @@ def list_stories(user: CurrentUser, db: Db) -> dict:
             .order_by(StoryTurn.seq.desc())
             .limit(1)
         ).scalar_one_or_none()
-        out.append(_story_out(s, (last or "")[:140] or None))
+        out.append(_story_out(s, (last or "")[:140] or None, progresses.get(s.id)))
     return {"items": out, "total": len(out)}
 
 
@@ -169,7 +177,10 @@ def get_story(story_id: int, user: CurrentUser, db: Db) -> dict:
             select(StoryTurn).where(StoryTurn.story_id == story_id).order_by(StoryTurn.seq)
         ).scalars()
     )
-    return {"story": _story_out(story), "turns": [_turn_out(t) for t in turns]}
+    return {
+        "story": _story_out(story, progress=scenes.progress(db, story_id)),
+        "turns": [_turn_out(t) for t in turns],
+    }
 
 
 @router.post("/{story_id}/turns")

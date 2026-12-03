@@ -172,3 +172,67 @@ def test_a_scene_cannot_be_opened_inside_another_stories_chapter(db):
 
     with pytest.raises(ValueError):
         scenes.open_scene(db, story(db), chapter_id=foreign_chapter.id)
+
+
+# ------------------------------------------------------------------ the shelf
+
+
+def _extra_story(db, title):
+    s = Story(owner_id=story(db).owner_id, title=title)
+    db.add(s)
+    db.flush()
+    return s
+
+
+def test_the_shelf_says_what_one_story_would_say(db):
+    untouched = story(db)
+
+    playing = _extra_story(db, "Playing")
+    scenes.ensure_outline(db, playing)
+    scenes.assign_turn(db, playing, turn(db, playing.id, 1))
+    scenes.assign_turn(db, playing, turn(db, playing.id, 2))
+
+    between = _extra_story(db, "Between")
+    scenes.ensure_outline(db, between)
+    scenes.open_scene(db, between, title="The quay", location="Dockside")
+    scenes.close_scene(db, scenes.current_scene(db, between.id))
+
+    onward = _extra_story(db, "Onward")
+    scenes.ensure_outline(db, onward)
+    scenes.next_chapter(db, onward, title="Ash")
+
+    ids = [untouched.id, playing.id, between.id, onward.id]
+    batched = scenes.progress_many(db, ids)
+
+    assert batched == {i: scenes.progress(db, i) for i in ids}
+    assert batched[untouched.id]["chapter"] == 0
+    assert batched[playing.id]["scene"] == 1 and batched[playing.id]["turns"] == 2
+    assert batched[between.id]["chapter"] == 1 and batched[between.id]["scene"] == 0
+    assert batched[onward.id]["chapter_title"] == "Ash"
+    assert batched[onward.id]["scene"] == 1
+
+
+def test_an_empty_shelf_costs_nothing(db):
+    assert scenes.progress_many(db, []) == {}
+    blank = {
+        "chapter": 0,
+        "chapter_title": None,
+        "scene": 0,
+        "scene_title": None,
+        "scene_location": None,
+        "turns": 0,
+    }
+    assert scenes.progress_many(db, [4241, 4242]) == {4241: blank, 4242: blank}
+
+
+def test_closing_the_wrong_kind_of_thing_is_refused_not_filed_quietly(db):
+    s = story(db)
+    scenes.ensure_outline(db, s)
+
+    with pytest.raises(TypeError):
+        scenes.close_scene(db, s)
+    with pytest.raises(TypeError):
+        scenes.close_chapter(db, scenes.current_scene(db, s.id))
+
+    assert s.status == "open"
+    assert scenes.current_scene(db, s.id).status == "open"
