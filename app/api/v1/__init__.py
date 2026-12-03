@@ -8,6 +8,7 @@ from app.api.v1 import (
     cards,
     characters,
     events,
+    library,
     memories,
     runtime,
     scenes,
@@ -34,3 +35,5 @@ api_router.include_router(cards.router)
 api_router.include_router(characters.router)
 api_router.include_router(ai.router)
 api_router.include_router(runtime.router)
+# Admin-only: the model catalogue describes this machine's filesystem.
+api_router.include_router(library.router)

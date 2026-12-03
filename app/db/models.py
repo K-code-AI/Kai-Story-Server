@@ -498,3 +498,80 @@ class Memory(Base):
         # Two windows can extract the same fact; the store holds one row for it.
         UniqueConstraint("story_id", "dedupe_key", name="uq_memory_story_identity"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Model library (M3)
+# ---------------------------------------------------------------------------
+
+
+class ModelAsset(Base):
+    """One distinct piece of model content, identified by its checksum.
+
+    The catalogue's unit is content, not filename. The same GGUF sitting in the
+    models root and hardlinked into a ComfyUI folder is one asset with two
+    locations, so an admin sees one row of 12 GB instead of two — and so a
+    download can be *placed* somewhere by linking instead of fetched again.
+
+    Everything descriptive is a snapshot of what the file's own header said when
+    it was read, and `inspected` records whether that happened at all. `notes`
+    survives for exactly that reason: "no tokenizer in the header" is a fact
+    somebody needs months later and no filename will ever give back.
+    """
+
+    __tablename__ = "model_assets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    checksum: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    format: Mapped[str] = mapped_column(String(32), default="unknown", index=True)
+    engines: Mapped[Any] = mapped_column(JSON, default=list)
+    display_name: Mapped[str | None] = mapped_column(String(200), default=None)
+    family: Mapped[str | None] = mapped_column(String(64), default=None)
+    quant: Mapped[str | None] = mapped_column(String(32), default=None)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    inspected: Mapped[bool] = mapped_column(Boolean, default=False)
+    notes: Mapped[Any] = mapped_column(JSON, default=list)
+    meta: Mapped[Any] = mapped_column(JSON, default=dict)
+    # How the refusals came out of it, or whether they are still in there.
+    decensor: Mapped[Any] = mapped_column(JSON, default=list)
+    publisher: Mapped[str | None] = mapped_column(String(120), default=None)
+    safety_filter: Mapped[bool] = mapped_column(Boolean, default=False)
+    guarded_base: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    refusal_risk_note: Mapped[str | None] = mapped_column(Text, default=None)
+    tier: Mapped[str | None] = mapped_column(String(32), default=None, index=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    # Deleting a catalogue entry takes its recorded locations with it, and a
+    # location that loses its asset is a row about nothing. The bytes on disk
+    # are only ever removed by app.library.catalogue.remove(), never by a cascade.
+    files: Mapped[list[ModelFile]] = relationship(
+        back_populates="asset", cascade="all, delete-orphan"
+    )
+
+
+class ModelFile(Base):
+    """A place an asset lives: `<root>:<relative/path>`, never absolute.
+
+    The path rule of `app.storage.roots` applies here, which is what makes the
+    move wizard possible later: relocating a model root changes one config
+    entry, not a table of absolute paths nobody dares rewrite.
+    """
+
+    __tablename__ = "model_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    asset_id: Mapped[int] = mapped_column(
+        ForeignKey("model_assets.id", ondelete="CASCADE"), index=True
+    )
+    ref: Mapped[str] = mapped_column(String(500), unique=True)
+    root: Mapped[str] = mapped_column(String(32), index=True)
+    origin: Mapped[str] = mapped_column(String(16), default="scan")  # scan|download|import
+    source_repo: Mapped[str | None] = mapped_column(String(200), default=None)
+    source_revision: Mapped[str | None] = mapped_column(String(120), default=None)
+    source_file: Mapped[str | None] = mapped_column(String(200), default=None)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    asset: Mapped[ModelAsset] = relationship(back_populates="files")
