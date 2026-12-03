@@ -19,6 +19,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -375,3 +376,46 @@ class StateChange(Base):
     reason: Mapped[str | None] = mapped_column(String(300), default=None)
     result: Mapped[Any] = mapped_column(JSON, default=None)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Memory(Base):
+    """One durable statement about a story: a fact, a goal, a summary.
+
+    Deliberately not a transcript. `text` is the sentence the model is
+    allowed to see, `dedupe_key` is what makes extraction reruns update a
+    memory instead of collecting echoes, and `turn_id` is the provenance
+    link back to the exchange that produced it — so a player who asks "why
+    does it think I took the coin?" can be shown the turn, not a vibe.
+
+    The embedding is stored here as plain JSON because it is the portable
+    source of truth: sqlite-vec is an index over these rows, and an index
+    can be rebuilt while a lost memory cannot.
+    """
+
+    __tablename__ = "memories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    story_id: Mapped[int] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), default="fact")
+    text: Mapped[str] = mapped_column(Text, default="")
+    importance: Mapped[int] = mapped_column(Integer, default=5)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    source: Mapped[str] = mapped_column(String(12), default="model")  # model|player|system
+    turn_id: Mapped[int | None] = mapped_column(
+        ForeignKey("story_turns.id", ondelete="SET NULL"), default=None, index=True
+    )
+    dedupe_key: Mapped[str] = mapped_column(String(160), default="", index=True)
+    embedding: Mapped[Any] = mapped_column(JSON, default=None)
+    embedding_model: Mapped[str | None] = mapped_column(String(191), default=None)
+    embedding_dim: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    __table_args__ = (
+        # Two windows can extract the same fact; the store holds one row for it.
+        UniqueConstraint("story_id", "dedupe_key", name="uq_memory_story_identity"),
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,6 +10,34 @@ from pathlib import Path
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+
+log = logging.getLogger("kai.db")
+
+# sqlite-vec is an optional accelerator, not a dependency of the schema:
+# "unknown" until the first connection tries to load it, then ready|unavailable.
+_VEC_STATE = "unknown"
+
+
+def vec_state() -> str:
+    return _VEC_STATE
+
+
+def _load_vec(dbapi_conn) -> bool:  # noqa: ANN001
+    global _VEC_STATE
+    if _VEC_STATE == "unavailable":
+        return False
+    try:
+        dbapi_conn.enable_load_extension(True)
+        import sqlite_vec
+
+        sqlite_vec.load(dbapi_conn)
+        dbapi_conn.enable_load_extension(False)
+    except Exception as exc:  # blocked extension loading, missing wheel, odd build
+        _VEC_STATE = "unavailable"
+        log.warning("sqlite-vec unavailable, memory retrieval will scan in python: %s", exc)
+        return False
+    _VEC_STATE = "ready"
+    return True
 
 
 def make_engine(db_path: Path) -> Engine:
@@ -25,6 +54,8 @@ def make_engine(db_path: Path) -> Engine:
         cur.execute("PRAGMA foreign_keys=ON")
         cur.execute("PRAGMA busy_timeout=10000")
         cur.close()
+        # Extensions are per-connection, so every pooled handle gets one try.
+        _load_vec(dbapi_conn)
 
     return engine
 
