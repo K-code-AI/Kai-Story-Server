@@ -10,6 +10,7 @@ from app.api.v1 import (
     events,
     memories,
     runtime,
+    scenes,
     state,
     stories,
     system,
@@ -24,6 +25,7 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(events.router)
 api_router.include_router(stories.router)
+api_router.include_router(scenes.router)
 api_router.include_router(state.router)
 api_router.include_router(memories.router)
 api_router.include_router(worlds.router)

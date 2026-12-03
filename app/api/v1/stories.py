@@ -27,6 +27,40 @@ class StoryCreate(BaseModel):
     world_id: int | None = None
     character_id: int | None = None
     genre: str | None = Field(default=None, max_length=60)
+    tags: list[str] = Field(default_factory=list, max_length=12)
+
+
+class StoryPatch(BaseModel):
+    """Library-card metadata. Not a way to rewrite the story itself.
+
+    `cover_image` is a storage ref (`data:...`) that stays empty until image
+    generation lands in M4; setting it by hand is allowed so a person can put
+    their own picture on a shelf tile today.
+    """
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    tone: str | None = Field(default=None, max_length=200)
+    genre: str | None = Field(default=None, max_length=60)
+    tags: list[str] | None = Field(default=None, max_length=12)
+    cover_image: str | None = Field(default=None, max_length=500)
+
+
+def _clean_tags(values: list[str] | None) -> list[str]:
+    """Trim, drop blanks, dedupe case-insensitively, keep first-seen order.
+
+    Tags are typed by hand on a library screen, so "Sci-fi" and "sci-fi"
+    arriving as two chips is a bug the server can afford to fix once instead
+    of every client filtering the same list.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values or []:
+        tag = str(raw).strip()[:40]
+        if not tag or tag.lower() in seen:
+            continue
+        seen.add(tag.lower())
+        out.append(tag)
+    return out
 
 
 class TurnCreate(BaseModel):
@@ -43,6 +77,7 @@ def _story_out(s: Story, last_line: str | None = None) -> dict:
         "world_id": s.world_id,
         "character_id": s.character_id,
         "genre": s.genre,
+        "tags": list(s.tags or []),
         "cover_image": s.cover_image,
         "status": s.status,
         "created_at": s.created_at.isoformat(),
@@ -55,6 +90,7 @@ def _turn_out(t: StoryTurn) -> dict:
     return {
         "id": t.id,
         "seq": t.seq,
+        "scene_id": t.scene_id,
         "user_input": t.user_input,
         "narrative": t.narrative,
         "choices": t.choices or [],
@@ -116,6 +152,7 @@ async def create_story(body: StoryCreate, user: CurrentUser, db: Db, request: Re
         world_id=body.world_id,
         character_id=body.character_id,
         genre=(body.genre or "").strip() or None,
+        tags=_clean_tags(body.tags),
     )
     db.add(story)
     db.commit()
@@ -147,6 +184,22 @@ async def add_turn(story_id: int, body: TurnCreate, user: CurrentUser, db: Db, r
 
         raise ApiError("generation_failed", turn.raw.removeprefix("__error__")[:400], 502)
     return {"turn": _turn_out(turn)}
+
+
+@router.patch("/{story_id}")
+def update_story(story_id: int, body: StoryPatch, user: CurrentUser, db: Db) -> dict:
+    """Edit the shelf metadata of a story."""
+    story = _get_visible_story(db, user, story_id)
+    values = body.model_dump(exclude_unset=True)
+    if "tags" in values:
+        story.tags = _clean_tags(values["tags"])
+    for field in ("title", "tone", "genre", "cover_image"):
+        if field in values:
+            text = str(values[field] or "").strip()
+            setattr(story, field, text[: (500 if field == "cover_image" else 200)] or None)
+    db.commit()
+    db.refresh(story)
+    return _story_out(story)
 
 
 @router.post("/{story_id}/archive")
