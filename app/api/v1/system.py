@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import BaseModel, Field
 
 import app
 from app.auth.deps import AdminOrSetup, Db, has_users
@@ -87,6 +88,52 @@ def set_storage(
     roots.save()
     roots.ensure_dirs()
     return roots.report()
+
+
+# -- moving a root ----------------------------------------------------------
+
+
+class MoveIn(BaseModel):
+    root: str = Field(pattern="^(data|models|comfyui)$")
+    target: str = Field(min_length=1, max_length=400)
+
+
+def _moves(request: Request):
+    return request.app.state.move_jobs
+
+
+@router.get("/system/move/plan")
+def move_plan(
+    request: Request,
+    db: Db,
+    admin: AdminOrSetup,
+    root: str = Query(pattern="^(data|models|comfyui)$"),
+    target: str = Query(min_length=1, max_length=400),
+) -> dict:
+    """What moving `root` to `target` would cost, and why not to (yet)."""
+    return _moves(request).plan(db, root, target)
+
+
+@router.post("/system/move", status_code=202)
+def move_start(body: MoveIn, request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    """Copy the root now; the pointer moves only once every file has been proven."""
+    return {"job": _moves(request).start(db, body.root, body.target).as_dict()}
+
+
+@router.get("/system/moves")
+def move_list(request: Request, admin: AdminOrSetup) -> dict:
+    return {"jobs": _moves(request).list()}
+
+
+@router.post("/system/moves/{job_id:path}/cleanup")
+def move_cleanup(job_id: str, request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    """Delete the old copy. The only way the old disk space comes back."""
+    return {"job": _moves(request).cleanup(job_id)}
+
+
+@router.delete("/system/moves/{job_id:path}")
+def move_cancel(job_id: str, request: Request, db: Db, admin: AdminOrSetup) -> dict:
+    return {"job": _moves(request).cancel(job_id).as_dict()}
 
 
 @router.get("/setup/status")

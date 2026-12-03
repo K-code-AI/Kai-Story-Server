@@ -7,9 +7,10 @@
   import Setup from './Setup.svelte';
   import Ai from './Ai.svelte';
   import Library from './Library.svelte';
+  import Storage from './Storage.svelte';
 
   let view = 'boot'; // boot | login | app
-  let page = 'setup'; // setup | ai | library | users
+  let page = 'setup'; // setup | ai | library | storage | users
   let user = null;
   let setupComplete = true;
 
@@ -55,6 +56,7 @@
       <button class:active={page === 'setup'} on:click={() => (page = 'setup')}>Setup</button>
       <button class:active={page === 'ai'} on:click={() => (page = 'ai')}>AI</button>
       <button class:active={page === 'library'} on:click={() => (page = 'library')}>Models</button>
+      <button class:active={page === 'storage'} on:click={() => (page = 'storage')}>Storage</button>
       <button class:active={page === 'users'} on:click={() => (page = 'users')}>Users</button>
     </nav>
     <span class="dim">{user?.username}</span>
@@ -67,6 +69,8 @@
       <Ai />
     {:else if page === 'library'}
       <Library />
+    {:else if page === 'storage'}
+      <Storage />
     {:else}
       <Users />
     {/if}

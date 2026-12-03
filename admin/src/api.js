@@ -45,6 +45,13 @@ export const api = {
   preflight: () => req('/api/v1/system/preflight', { method: 'POST' }),
   storage: () => req('/api/v1/system/storage'),
   setStorage: (roots) => req('/api/v1/system/storage', { method: 'PUT', body: roots }),
+
+  // moving a folder to another disk
+  movePlan: (root, target) => req(`/api/v1/system/move/plan${qs({ root, target })}`),
+  moveStart: (root, target) => req('/api/v1/system/move', { method: 'POST', body: { root, target } }),
+  moveJobs: () => req('/api/v1/system/moves'),
+  cleanupMove: (id) => req(`/api/v1/system/moves/${id}/cleanup`, { method: 'POST' }),
+  cancelMove: (id) => req(`/api/v1/system/moves/${id}`, { method: 'DELETE' }),
   createAdmin: (username, password) => req('/api/v1/setup/admin', { method: 'POST', body: { username, password } }),
   completeSetup: () => req('/api/v1/setup/complete', { method: 'POST' }),
 

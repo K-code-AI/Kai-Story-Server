@@ -25,6 +25,7 @@ from app.core.ws import EventBus
 from app.db.engine import make_engine, make_session_factory
 from app.db.models import Setting
 from app.library.fetch import FetchJobs
+from app.library.relocate import MoveJobs
 from app.storage.roots import StorageRoots
 
 log = logging.getLogger("kai")
@@ -97,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # instead of monkeypatching the network at whatever depth we happen to call.
     application.state.hf_client = httpx.Client(follow_redirects=True, timeout=30.0)
     application.state.fetch_jobs = FetchJobs(application.state)
+    application.state.move_jobs = MoveJobs(application.state)
 
     if settings.run_migrations:
         run_migrations(engine)

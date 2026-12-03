@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.core.errors import ApiError
+from app.core.jobs import Cancelled, JobRegistry
 from app.db.models import ModelAsset, ModelFile
 from app.library import catalogue, huggingface
 from app.runtime.downloads import (
@@ -34,13 +35,6 @@ from app.runtime.downloads import (
     hf_url,
 )
 
-KEEP_JOBS = 50
-
-
-class Cancelled(Exception):
-    """Raised inside the worker when the admin asked for it to stop."""
-
-
 @dataclass
 class Job:
     id: str
@@ -49,6 +43,7 @@ class Job:
     revision: str
     root: str
     rel: str
+    kind: str = "download"
     total_bytes: int | None = None
     done_bytes: int = 0
     status: str = "running"  # running | complete | linked | already | failed | cancelled
@@ -62,6 +57,7 @@ class Job:
     def as_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
+            "kind": self.kind,
             "repo": self.repo,
             "file": self.file,
             "revision": self.revision,
@@ -84,25 +80,16 @@ class FetchJobs:
 
     def __init__(self, state: Any) -> None:
         self._state = state
-        self._lock = threading.Lock()
-        self._jobs: dict[str, Job] = {}
+        self._registry = JobRegistry(state)
 
     def list(self) -> list[dict[str, Any]]:
-        with self._lock:
-            jobs = sorted(self._jobs.values(), key=lambda j: j.started_at, reverse=True)
-        return [j.as_dict() for j in jobs[:KEEP_JOBS]]
+        return self._registry.list(kind="download")
 
     def get(self, job_id: str) -> Job | None:
-        with self._lock:
-            return self._jobs.get(job_id)
+        return self._registry.get(job_id)  # type: ignore[return-value]
 
     def cancel(self, job_id: str) -> Job:
-        job = self.get(job_id)
-        if job is None:
-            raise ApiError("not_found", "No such job", 404)
-        if job.status == "running":
-            job.cancel.set()
-        return job
+        return self._registry.cancel(job_id)  # type: ignore[return-value]
 
     def start(
         self,
@@ -123,10 +110,9 @@ class FetchJobs:
         rel = path or Path(file).name
         dest = self._state.storage_roots.resolve(f"{root}:{rel}")
         job_id = f"{repo}@{revision}:{file}"
-        with self._lock:
-            existing = self._jobs.get(job_id)
-            if existing is not None and existing.status == "running":
-                return existing
+        existing = self._registry.get(job_id)
+        if existing is not None and existing.status == "running":
+            return existing  # type: ignore[return-value]
 
         listing = huggingface.file_list(self._state.hf_client, repo, revision)
         match = next((f for f in listing["files"] if f["file"] == file), None)
@@ -149,54 +135,15 @@ class FetchJobs:
         )
         if self._nothing_to_do(job, dest, match):
             job.finished_at = time.time()
-            with self._lock:
-                self._remember(job)
-            self._publish(job)
+            self._registry.remember(job)
+            self._registry.publish(job)
             return job
         self._check_space(job, dest)
 
         job.method = "download"
-        with self._lock:
-            # Re-check under the lock: two requests can pass the first check
-            # together, and only one of them should own the thread.
-            winner = self._jobs.get(job_id)
-            if winner is not None and winner.status == "running":
-                return winner
-            self._remember(job)
-        threading.Thread(target=self._run, args=(job, dest, match), daemon=True).start()
-        return job
+        return self._registry.start_once(job, lambda running: self._fetch(running, dest, match))
 
     # -- worker -------------------------------------------------------------
-
-    def _run(self, job: Job, dest: Path, match: dict[str, Any]) -> None:
-        self._publish(job)
-        try:
-            self._fetch(job, dest, match)
-        except Cancelled:
-            job.status = "cancelled"
-            job.error = "stopped; the partial file stays put and the next attempt resumes it"
-        except ApiError as exc:
-            job.status = "failed"
-            job.error = exc.message
-        except huggingface.HfError as exc:
-            job.status = "failed"
-            job.error = exc.message
-        except DownloadError as exc:
-            if str(exc) == CANCELLED:
-                job.status = "cancelled"
-                job.error = "stopped; the partial file stays put and the next attempt resumes it"
-            else:
-                job.status = "failed"
-                job.error = str(exc)
-        except Exception as exc:  # a thread that dies quietly is worse than one that fails loudly
-            job.status = "failed"
-            job.error = f"{type(exc).__name__}: {exc}"
-        finally:
-            job.finished_at = time.time()
-            try:
-                self._publish(job)
-            except Exception:  # never let a dead event loop mask the real result
-                pass
 
     def _fetch(self, job: Job, dest: Path, match: dict[str, Any]) -> None:
         last_publish = [0.0]
@@ -211,16 +158,24 @@ class FetchJobs:
             # going" and make every later reader scroll past them.
             if time.time() - last_publish[0] >= 1.0:
                 last_publish[0] = time.time()
-                self._publish(job)
+                self._registry.publish(job)
 
-        download_file(
-            hf_url(job.repo, job.file, job.revision),
-            dest,
-            expected_bytes=job.total_bytes,
-            on_progress=progress,
-            stop_event=job.cancel,
-            client=self._state.hf_client,
-        )
+        try:
+            download_file(
+                hf_url(job.repo, job.file, job.revision),
+                dest,
+                expected_bytes=job.total_bytes,
+                on_progress=progress,
+                stop_event=job.cancel,
+                client=self._state.hf_client,
+            )
+        except DownloadError as exc:
+            if str(exc) == CANCELLED:
+                # Said in the job's own words because "stopped" on its own leaves
+                # the admin wondering whether the half-written file is garbage.
+                job.error = "stopped; the partial file stays put and the next attempt resumes it"
+                raise Cancelled() from None
+            raise ApiError("download_failed", str(exc), 502) from None
         digest = catalogue.checksum_of(dest)
         claimed = match.get("sha256")
         if claimed and digest != claimed:
@@ -305,19 +260,3 @@ class FetchJobs:
                 f"{free / 1024**3:.1f} GB free",
                 409,
             )
-
-    def _publish(self, job: Job) -> None:
-        from app.core.ws import publish_event
-
-        with self._state.session_factory() as db:
-            publish_event(db, self._state.event_bus, "job.progress", {"job": job.id, **job.as_dict()})
-
-    def _remember(self, job: Job) -> None:
-        self._jobs[job.id] = job
-        stale = len(self._jobs) - KEEP_JOBS
-        if stale > 0:
-            for old in sorted(
-                (j for j in self._jobs.values() if j.status != "running"),
-                key=lambda j: j.started_at,
-            )[:stale]:
-                self._jobs.pop(old.id, None)
