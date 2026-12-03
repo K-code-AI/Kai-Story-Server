@@ -196,6 +196,14 @@ class Story(Base):
     premise: Mapped[str | None] = mapped_column(Text, default=None)
     character_name: Mapped[str | None] = mapped_column(String(120), default=None)
     tone: Mapped[str | None] = mapped_column(String(200), default=None)
+    world_id: Mapped[int | None] = mapped_column(
+        ForeignKey("worlds.id", ondelete="SET NULL"), default=None, index=True
+    )
+    character_id: Mapped[int | None] = mapped_column(
+        ForeignKey("characters.id", ondelete="SET NULL"), default=None, index=True
+    )
+    genre: Mapped[str | None] = mapped_column(String(60), default=None)
+    cover_image: Mapped[str | None] = mapped_column(String(500), default=None)  # path ref, M4 fills
     status: Mapped[str] = mapped_column(String(16), default="open")  # open|archived
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
@@ -229,3 +237,84 @@ class StoryTurn(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     story: Mapped[Story] = relationship(back_populates="turns")
+
+
+# ---------------------------------------------------------------------------
+# Story systems: worlds, lore, character library (M2a)
+# ---------------------------------------------------------------------------
+
+
+class World(Base):
+    """A reusable setting: rules, tech/magic level, lore entries.
+
+    `rules` are GM instructions (what is possible/impossible here) and go
+    straight into the system prompt; lore entries feed context budgeted
+    (pinned first), never as a full dump.
+    """
+
+    __tablename__ = "worlds"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text, default=None)
+    rules: Mapped[str | None] = mapped_column(Text, default=None)
+    tech_level: Mapped[str | None] = mapped_column(String(120), default=None)
+    magic_level: Mapped[str | None] = mapped_column(String(120), default=None)
+    tags: Mapped[Any] = mapped_column(JSON, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    lore: Mapped[list[LoreEntry]] = relationship(
+        back_populates="world", cascade="all, delete-orphan", order_by="LoreEntry.id"
+    )
+
+
+class LoreEntry(Base):
+    __tablename__ = "lore_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    world_id: Mapped[int] = mapped_column(
+        ForeignKey("worlds.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    content: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[Any] = mapped_column(JSON, default=list)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    world: Mapped[World] = relationship(back_populates="lore")
+
+
+class Character(Base):
+    """Library character, reusable across stories.
+
+    `stats` is a free-form dict (attributes/skills defaults) interpreted
+    by the rules validator (M2b); `source_meta` preserves original card
+    extensions so PNG import/export round-trips losslessly.
+    """
+
+    __tablename__ = "characters"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str | None] = mapped_column(Text, default=None)
+    personality: Mapped[str | None] = mapped_column(Text, default=None)
+    appearance: Mapped[str | None] = mapped_column(Text, default=None)
+    greeting: Mapped[str | None] = mapped_column(Text, default=None)
+    example_dialogs: Mapped[str | None] = mapped_column(Text, default=None)
+    stats: Mapped[Any] = mapped_column(JSON, default=dict)
+    portrait_ref: Mapped[str | None] = mapped_column(String(500), default=None)
+    tags: Mapped[Any] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual|card_v2|card_v3|json
+    source_meta: Mapped[Any] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

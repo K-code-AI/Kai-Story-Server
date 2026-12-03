@@ -24,6 +24,9 @@ class StoryCreate(BaseModel):
     premise: str | None = Field(default=None, max_length=4000)
     character_name: str | None = Field(default=None, max_length=120)
     tone: str | None = Field(default=None, max_length=200)
+    world_id: int | None = None
+    character_id: int | None = None
+    genre: str | None = Field(default=None, max_length=60)
 
 
 class TurnCreate(BaseModel):
@@ -37,6 +40,10 @@ def _story_out(s: Story, last_line: str | None = None) -> dict:
         "premise": s.premise,
         "character_name": s.character_name,
         "tone": s.tone,
+        "world_id": s.world_id,
+        "character_id": s.character_id,
+        "genre": s.genre,
+        "cover_image": s.cover_image,
         "status": s.status,
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
@@ -93,12 +100,22 @@ def list_stories(user: CurrentUser, db: Db) -> dict:
 
 @router.post("", status_code=201)
 async def create_story(body: StoryCreate, user: CurrentUser, db: Db, request: Request) -> dict:
+    from app.api.v1.characters import _get_visible_character
+    from app.api.v1.worlds import _get_visible_world
+
+    if body.world_id is not None:
+        _get_visible_world(db, user, body.world_id)
+    if body.character_id is not None:
+        _get_visible_character(db, user, body.character_id)
     story = Story(
         owner_id=user.id,
         title=body.title.strip(),
         premise=(body.premise or "").strip() or None,
         character_name=(body.character_name or "").strip() or None,
         tone=(body.tone or "").strip() or None,
+        world_id=body.world_id,
+        character_id=body.character_id,
+        genre=(body.genre or "").strip() or None,
     )
     db.add(story)
     db.commit()

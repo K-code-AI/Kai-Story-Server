@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app.core.errors import not_found
 from app.core.ws import publish_event
-from app.db.models import Story, StoryTurn, utcnow
+from app.db.models import Character, Story, StoryTurn, World, utcnow
 from app.story.parser import NarrativeStreamParser
 
 log = logging.getLogger("kai.story")
@@ -29,7 +29,7 @@ CONTEXT_CHAR_BUDGET = 20_000
 SYSTEM_PROMPT = """You are the game master of an interactive story, running it for one player.
 
 Story: {title}
-Premise and world: {premise}
+{world_block}Premise: {premise}
 Player character: {character}
 Tone: {tone}
 
@@ -50,12 +50,54 @@ REPAIR_NOTE = (
     'object: {"narrative": "...", "choices": ["..."]}'
 )
 
+# Lore shares one honest budget: pinned entries first, then the rest, and we
+# say nothing rather than silently drop mid-entry.
+LORE_CHAR_BUDGET = 2_000
 
-def build_system_prompt(story: Story) -> str:
+
+def _character_line(character, story: Story) -> str:
+    if character is None:
+        return story.character_name or "an original character of your design"
+    bits = [character.name]
+    for label in ("summary", "personality", "appearance"):
+        value = getattr(character, label, None)
+        if value:
+            bits.append(f"{label.capitalize()}: {value}")
+    return "; ".join(bits)
+
+
+def _world_block(world) -> str:
+    if world is None:
+        return ""
+    parts = [f"Setting: {world.name}"]
+    if world.description:
+        parts.append(world.description)
+    if world.tech_level:
+        parts.append(f"Tech level: {world.tech_level}")
+    if world.magic_level:
+        parts.append(f"Magic level: {world.magic_level}")
+    if world.rules:
+        parts.append(f"Hard world rules: {world.rules}")
+    entries = sorted(world.lore or [], key=lambda e: (not e.pinned, e.id))
+    kept: list[str] = []
+    used = 0
+    for e in entries:
+        line = f"- {e.title}: {e.content}"
+        if kept and used + len(line) > LORE_CHAR_BUDGET:
+            break
+        kept.append(line)
+        used += len(line)
+    if kept:
+        parts.append("Known lore:\n" + "\n".join(kept))
+    return "\n".join(parts) + "\n"
+
+
+def build_system_prompt(story: Story, world=None, character=None) -> str:
     return SYSTEM_PROMPT.format(
         title=story.title,
+        world_block=_world_block(world),
         premise=story.premise or "An open-ended adventure; invent a compelling setting.",
-        character=story.character_name or "an original character of your design",
+        character=_character_line(character, story),
         tone=story.tone or "balanced, immersive",
     )
 
@@ -76,7 +118,7 @@ def _canonical_assistant(t: StoryTurn) -> str:
 
 def assemble_messages(
     story: Story, turns: list[StoryTurn], current_action: str | None = None,
-    repair_from: str | None = None,
+    repair_from: str | None = None, world=None, character=None,
 ) -> list:
     """System + recent transcript (newest kept when trimming) + current action."""
     from app.ai.types import ChatMessage
@@ -97,7 +139,9 @@ def assemble_messages(
         kept.append(pair)
         used += cost
 
-    messages = [ChatMessage(role="system", content=build_system_prompt(story))]
+    messages = [
+        ChatMessage(role="system", content=build_system_prompt(story, world, character))
+    ]
     for user_m, asst_m in reversed(kept):
         messages.append(user_m)
         messages.append(asst_m)
@@ -146,6 +190,8 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
         story = db.get(Story, story_id)
         if story is None:
             raise not_found("story_not_found", "No such story")
+        world = db.get(World, story.world_id) if story.world_id else None
+        character = db.get(Character, story.character_id) if story.character_id else None
         prev_turns = list(
             db.execute(
                 select(StoryTurn).where(StoryTurn.story_id == story_id).order_by(StoryTurn.seq)
@@ -157,7 +203,9 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
         db.add(turn)
         db.commit()
         turn_id = turn.id
-        messages = assemble_messages(story, prev_turns, current_action=action)
+        messages = assemble_messages(
+            story, prev_turns, current_action=action, world=world, character=character
+        )
 
     await publish(
         "turn.started",
