@@ -1,9 +1,15 @@
 """Story Engine v1: world prompt, context assembly, turn execution.
 
 A turn is: player action → gateway (task=narrative) → structured
-{narrative, choices} persisted as a StoryTurn, streamed to WS clients as
-`turn.delta` (live-only, keeps the durable log small) with durable
+{narrative, choices, changes} persisted as a StoryTurn, streamed to WS
+clients as `turn.delta` (live-only, keeps the durable log small) with durable
 `turn.started` / `turn.complete` / `turn.error` for replay.
+
+The `changes` a reply carries are proposals, never facts. They go through the
+rules validator (app/story/state.py) via state_service, which commits or
+refuses each one on its own and journals the verdict as a durable
+`state.change`. Narrative that claims a gain the validator refused stays
+exactly that: a claim.
 """
 
 from __future__ import annotations
@@ -17,7 +23,9 @@ from sqlalchemy import select
 from app.core.errors import not_found
 from app.core.ws import publish_event
 from app.db.models import Character, Story, StoryTurn, World, utcnow
+from app.story import state as rules
 from app.story.parser import NarrativeStreamParser
+from app.story.state_service import apply_proposals, event_payload, load_doc
 
 log = logging.getLogger("kai.story")
 
@@ -32,27 +40,46 @@ Story: {title}
 {world_block}Premise: {premise}
 Player character: {character}
 Tone: {tone}
-
+{state_block}
 Rules:
 - Write in second person ("you"), vivid but tight: 1–3 paragraphs per turn.
 - Maintain continuity with everything that happened before.
 - The player's actions have concrete, fair consequences; the world reacts.
 - Never write the player's dialogue or decisions for them.
 
+The world keeps score on a server, and it does not read your prose. Only a
+`changes` entry can move a number, an item or a quest. If something in this
+turn should be recorded, propose it; if nothing should, send an empty list.
+Allowed ops (extra keys are ignored, unknown ops are refused):
+  stat.set {{name, value}}            stat.delta {{name, delta}}
+  item.add {{name, qty}}              item.remove {{name, qty}}
+  equip.set {{slot, item}}            quest.add {{name, note}}
+  quest.status {{name, status: active|done|failed}}
+  relationship.delta {{with, delta}}  flag.set {{name, value}}
+  flag.clear {{name}}                 check.roll {{skill, dc, bonus}}
+Never invent a dice result: when chance decides something, propose
+`check.roll` and narrate whatever the server reports next turn. Keep changes
+sparse and justified — at most 6 per turn.
+
 Reply with ONLY a JSON object — no markdown, no code fences, no preamble;
 your reply's first character must be the opening brace. Exactly:
-{{"narrative": "<the story continuation>", "choices": ["<suggested action 1>", "<suggested action 2>", "<suggested action 3>"]}}
+{{"narrative": "<the story continuation>", "choices": ["<suggested action 1>", "<suggested action 2>", "<suggested action 3>"], "changes": []}}
 Give 3 to 5 short, concrete choices in the player's voice. The player may also type any free-form action.
 """
 
 REPAIR_NOTE = (
     "Your previous reply was not valid JSON. Reply again with ONLY the JSON "
-    'object: {"narrative": "...", "choices": ["..."]}'
+    'object: {"narrative": "...", "choices": ["..."], "changes": []}'
 )
 
 # Lore shares one honest budget: pinned entries first, then the rest, and we
 # say nothing rather than silently drop mid-entry.
 LORE_CHAR_BUDGET = 2_000
+
+# The state block is the one context section that must never be half-shown
+# (see _state_block), so it gets its own small budget instead of eating the
+# transcript's.
+STATE_CHAR_BUDGET = 1_200
 
 
 def _character_line(character, story: Story) -> str:
@@ -92,14 +119,30 @@ def _world_block(world) -> str:
     return "\n".join(parts) + "\n"
 
 
-def build_system_prompt(story: Story, world=None, character=None) -> str:
+def build_system_prompt(story: Story, world=None, character=None, state_doc=None) -> str:
     return SYSTEM_PROMPT.format(
         title=story.title,
         world_block=_world_block(world),
         premise=story.premise or "An open-ended adventure; invent a compelling setting.",
         character=_character_line(character, story),
         tone=story.tone or "balanced, immersive",
+        state_block=_state_block(state_doc),
     )
+
+
+def _state_block(state_doc) -> str:
+    """Authoritative state, phrased as the fact it is.
+
+    An empty document adds nothing, and a document too big for its budget is
+    left out whole: a truncated inventory reads like a finished one, and a
+    model that believes it will narrate missing items the player still has.
+    """
+    if not state_doc:
+        return ""
+    body = rules.state_block(state_doc, budget=STATE_CHAR_BUDGET)
+    if not body:
+        return ""
+    return "\nCurrent state (the server's record; change it only via `changes`):\n" + body + "\n"
 
 
 def _canonical_assistant(t: StoryTurn) -> str:
@@ -118,7 +161,7 @@ def _canonical_assistant(t: StoryTurn) -> str:
 
 def assemble_messages(
     story: Story, turns: list[StoryTurn], current_action: str | None = None,
-    repair_from: str | None = None, world=None, character=None,
+    repair_from: str | None = None, world=None, character=None, state_doc=None,
 ) -> list:
     """System + recent transcript (newest kept when trimming) + current action."""
     from app.ai.types import ChatMessage
@@ -140,7 +183,10 @@ def assemble_messages(
         used += cost
 
     messages = [
-        ChatMessage(role="system", content=build_system_prompt(story, world, character))
+        ChatMessage(
+            role="system",
+            content=build_system_prompt(story, world, character, state_doc),
+        )
     ]
     for user_m, asst_m in reversed(kept):
         messages.append(user_m)
@@ -203,8 +249,17 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
         db.add(turn)
         db.commit()
         turn_id = turn.id
+        # Read the state as it stands BEFORE this turn: the model proposes
+        # against the world the player is standing in, not against a world
+        # half-updated by its own guesses.
+        state_doc, _revision = load_doc(db, story_id)
         messages = assemble_messages(
-            story, prev_turns, current_action=action, world=world, character=character
+            story,
+            prev_turns,
+            current_action=action,
+            world=world,
+            character=character,
+            state_doc=state_doc,
         )
 
     await publish(
@@ -216,7 +271,7 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
         await broadcast("turn.delta", {"story_id": story_id, "turn_id": turn_id, "text": text})
 
     try:
-        raw, narrative, choices, model, dropped = await _generate(
+        raw, narrative, choices, model, dropped, proposals = await _generate(
             gateway, story_id, user_id, messages, on_delta
         )
     except Exception as exc:  # BackendError etc.: surface, never crash the loop
@@ -245,6 +300,15 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
         db.commit()
         db.refresh(t)
 
+    # Prose is already saved; now the proposals are judged. A refusal cannot
+    # take the sentence back — the model wrote it and the player read it — so
+    # the verdicts travel with turn.complete and the client can say plainly
+    # "that did not happen" instead of letting a fake gain stand.
+    with session_factory() as db:
+        verdicts = apply_proposals(
+            db, bus, story_id, proposals, origin="model", turn_id=turn_id, publish=False
+        )
+
     await publish(
         "turn.complete",
         {
@@ -255,8 +319,11 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
             "choices": choices,
             "model": model,
             "dropped_params": dropped,
+            "changes": [v.as_dict() for v in verdicts],
         },
     )
+    for i, v in enumerate(verdicts):
+        await publish("state.change", event_payload(story_id, turn_id, "model", i, v))
     return t
 
 
@@ -297,9 +364,9 @@ async def _generate(gateway, story_id: int, user_id: int | None, messages: list,
         if parsed2.narrative and (
             parsed2.valid_json or len(parsed2.narrative) > len(parsed.narrative)
         ):
-            return raw2, parsed2.narrative, parsed2.choices, model, dropped
+            return raw2, parsed2.narrative, parsed2.choices, model, dropped, parsed2.changes
 
-    return raw, parsed.narrative, parsed.choices, model, dropped
+    return raw, parsed.narrative, parsed.choices, model, dropped, parsed.changes
 
 
 def assemble_messages_from(messages: list, bad_output: str) -> list:

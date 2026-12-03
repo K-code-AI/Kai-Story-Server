@@ -131,12 +131,13 @@ def test_repair_retry_used():
     async def run():
         return await _generate(gw, 1, 1, [], on_delta)
 
-    raw, narrative, choices, model, dropped = asyncio.run(run())
+    raw, narrative, choices, model, dropped, proposals = asyncio.run(run())
     assert gw.calls == 2
     assert gw.json_flags == [True, True]  # contract asked on every attempt
     assert narrative == "Repaired tale."
     assert choices == ["Go on"]
     assert model == "fake-1"
+    assert proposals == []  # no changes key, so nothing reaches the rules engine
     # first (garbage) call streamed nothing visible (no JSON narrative key)
     assert seen == []
 

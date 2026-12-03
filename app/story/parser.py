@@ -1,12 +1,16 @@
 """Lenient parsing of the story-turn contract.
 
 The contract: models must reply with exactly
-    {"narrative": "...", "choices": ["...", "..."]}
+    {"narrative": "...", "choices": ["..."], "changes": [{"op": ...}]}
 Streaming UI needs narrative text BEFORE the JSON is complete, so this
 parser extracts the narrative string incrementally (handling JSON string
 escapes) and does a strict-then-lenient final parse for the choices.
 Anything unparseable degrades to "whole text is narrative" — the player
 never sees a hard error because the model rambled.
+
+`changes` is deliberately never salvaged by regex. A half-read proposal
+could move items on the strength of a fragment, and narrative text is not
+permission to touch state: clean JSON or no changes at all.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 
 MAX_CHOICES = 5
+MAX_PROPOSALS = 20  # guard rail only; the rules validator owns the real per-turn cap
 
 _NARR_RE = re.compile(
     r'"(?:narrative|narration|narr)"\s*:\s*"((?:[^"\\]|\\.)*)"', re.DOTALL
@@ -29,6 +34,7 @@ class ParsedTurn:
     narrative: str
     choices: list[str] = field(default_factory=list)
     valid_json: bool = False
+    changes: list = field(default_factory=list)
 
 
 def _clean_choices(items: list) -> list[str]:
@@ -39,6 +45,17 @@ def _clean_choices(items: list) -> list[str]:
             if s:
                 out.append(s)
     return out[:MAX_CHOICES]
+
+
+def _clean_changes(value) -> list:
+    """Keep object-shaped proposals only, in order, capped.
+
+    Shapes are validated, contents are not: what an op means is the rules
+    validator's job, and it must see the proposal untouched to audit it.
+    """
+    if not isinstance(value, list):
+        return []
+    return [c for c in value if isinstance(c, dict)][:MAX_PROPOSALS]
 
 
 class NarrativeStreamParser:
@@ -125,10 +142,12 @@ class NarrativeStreamParser:
                             narrative=obj[key],
                             choices=_clean_choices(obj.get("choices") or []),
                             valid_json=True,
+                            changes=_clean_changes(obj.get("changes")),
                         )
         except (json.JSONDecodeError, ValueError):
             pass
-        # 2) regex salvage
+        # 2) regex salvage — narrative and choices are worth reconstructing,
+        #    state changes are not (see module docstring).
         m = _NARR_RE.search(full_text)
         if m:
             try:
