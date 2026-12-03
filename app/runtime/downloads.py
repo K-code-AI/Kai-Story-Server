@@ -22,7 +22,15 @@ UA = {"User-Agent": "kai-story-server"}
 
 
 class DownloadError(Exception):
-    pass
+    """A transfer that did not finish.
+
+    `code` names the reason when the caller can do something better than show a
+    raw HTTP status — a gated repo needs its terms accepted, not a retry.
+    """
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def hf_url(repo: str, filename: str, revision: str = "main") -> str:
@@ -41,13 +49,21 @@ def download_file(
     client: httpx.Client | None = None,
     stop_event: threading.Event | None = None,
     timeout: float = 30.0,
+    auth_token: str | None = None,
 ) -> Path:
-    """Blocking download with resume. Safe to call again after interruption."""
+    """Blocking download with resume. Safe to call again after interruption.
+
+    `auth_token` is sent to this one URL as a bearer token. Nothing here keeps
+    it, logs it, or writes it to disk: the only copy lives in the SecretStore,
+    and this function is handed the plaintext for the length of the request.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
     resume_from = part.stat().st_size if part.exists() else 0
 
     headers = dict(UA)
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
     if resume_from:
         headers["Range"] = f"bytes={resume_from}-"
 
@@ -59,8 +75,13 @@ def download_file(
                 # part is already complete or file shrank; restart clean
                 resume_from = 0
                 part.unlink(missing_ok=True)
-                res = client.send(
-                    client.build_request("GET", url, headers=dict(UA)), stream=True
+                retry = {k: v for k, v in headers.items() if k != "Range"}
+                res = client.send(client.build_request("GET", url, headers=retry), stream=True)
+            elif res.status_code in (401, 403):
+                raise DownloadError(
+                    f"HTTP {res.status_code} for {url}: the account this token belongs to "
+                    "cannot download it — accept the terms on huggingface.co first",
+                    "hf_gated",
                 )
             elif res.status_code not in (200, 206):
                 raise DownloadError(f"Download failed: HTTP {res.status_code} for {url}")

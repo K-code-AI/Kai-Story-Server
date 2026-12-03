@@ -98,7 +98,11 @@ export const api = {
 
   // hugging face
   hfSearch: (params = {}) => req(`/api/v1/library/hf/search${qs(params)}`),
+  hfCard: (repo, revision) => req(`/api/v1/library/hf/card${qs({ repo, revision })}`),
   hfFiles: (repo, revision) => req(`/api/v1/library/hf/files${qs({ repo, revision })}`),
+  hfToken: () => req('/api/v1/library/hf/token'),
+  setHfToken: (token) => req('/api/v1/library/hf/token', { method: 'PUT', body: { token } }),
+  deleteHfToken: () => req('/api/v1/library/hf/token', { method: 'DELETE' }),
   fetchModel: (repo, file, root, path) =>
     req('/api/v1/library/fetch', { method: 'POST', body: { repo, file, root, path } }),
   fetchJobs: () => req('/api/v1/library/jobs'),

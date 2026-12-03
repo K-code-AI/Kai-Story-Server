@@ -52,6 +52,7 @@ class MoveJob:
     files_done: int = 0
     status: str = "running"  # running | complete | failed | cancelled | cleaned
     error: str | None = None
+    error_code: str | None = None
     freed_bytes: int | None = None
     started_at: float = field(default_factory=time.time)
     finished_at: float | None = None
@@ -82,6 +83,7 @@ class MoveJob:
             "files_total": self.files_total,
             "status": self.status,
             "error": self.error,
+            "error_code": self.error_code,
             "freed_bytes": self.freed_bytes,
             "started_at": self.started_at,
             "finished_at": self.finished_at,

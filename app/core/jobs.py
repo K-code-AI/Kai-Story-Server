@@ -40,6 +40,8 @@ class JobLike(Protocol):
     id: str
     kind: str
     status: str
+    error: str | None
+    error_code: str | None
     started_at: float
     finished_at: float | None
     cancel: threading.Event
@@ -148,6 +150,10 @@ class JobRegistry:
             except ApiError as exc:
                 job.status = "failed"
                 job.error = exc.message
+                # The code travels with the sentence: "hf_gated" is a link to a
+                # token field, "download_failed" is a retry, and the page cannot
+                # tell them apart from prose alone.
+                job.error_code = exc.code
             except Exception as exc:  # a thread that dies quietly is worse than one that fails loudly
                 job.status = "failed"
                 job.error = f"{type(exc).__name__}: {exc}"

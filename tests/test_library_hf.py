@@ -11,6 +11,7 @@ job's own claim.
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 
@@ -38,6 +39,33 @@ def payload(extra: int = 0, name: str = "Story Model") -> bytes:
     return head + b"\xAB" * extra
 
 
+CARD: dict = {
+    "id": REPO,
+    "gated": False,
+    "downloads": 4100,
+    "likes": 90,
+    "pipeline_tag": "text-generation",
+    "tags": ["gguf", "llama", "license:llama3", "base_model:TestOrg/StoryModel"],
+    "cardData": {"license": ["llama3"], "base_model": "TestOrg/StoryModel"},
+}
+
+README = """---
+license: llama3
+base_model: TestOrg/StoryModel
+---
+# Story Model
+
+![banner](img/banner.png)
+
+Story Model is a story-tuned checkpoint merged for long roleplay, and it keeps
+character voices across a full 8k context window.
+
+| quant | size |
+|---|---|
+| q4_k_m | 4 GB |
+"""
+
+
 class FakeHf:
     """The parts of huggingface.co these tests need, on a counter."""
 
@@ -52,7 +80,43 @@ class FakeHf:
         self.download_hits = 0
         self.headers_seen: list[dict[str, str]] = []
         self.queries: list[str] = []
+        # When set, this is the only token the fake accepts: every request
+        # without it is answered the way a gated repo answers a stranger.
+        self.token: str | None = None
+        self.no_readme = False
+        self.resolve_forbidden = False
+        self.card: dict = dict(CARD)
+        self.readme = README
+        # Which authorisation each kind of request actually carried, by label.
+        self.auth: dict[str, str | None] = {}
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _label(path: str) -> str:
+        if path == "/api/models":
+            return "search"
+        if "/tree/" in path:
+            return "tree"
+        if "/resolve/" in path:
+            return "download"
+        if "/raw/" in path:
+            return "readme"
+        if path.startswith("/api/models/"):
+            return "card"
+        return path
+
+    def _welcome(self, request: httpx.Request) -> httpx.Response | None:
+        """401/403 for a gated fake that was not shown the token it expects."""
+        label = self._label(request.url.path)
+        auth = request.headers.get("authorization")
+        with self._lock:
+            self.auth[label] = auth
+        if not self.token or auth == f"Bearer {self.token}":
+            return None
+        return httpx.Response(
+            403 if label in ("download", "readme") else 401,
+            json={"error": "gated: token required"},
+        )
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -60,6 +124,9 @@ class FakeHf:
             self.queries.append(str(request.url))
         if self.unreachable:
             raise httpx.ConnectError("no route to host", request=request)
+        refused = self._welcome(request)
+        if refused is not None:
+            return refused
         if path == "/api/models":
             if self.gated:
                 return httpx.Response(401, json={"error": "accept the terms first"})
@@ -100,8 +167,16 @@ class FakeHf:
                     {"type": "directory", "path": "figures"},
                 ],
             )
+        if path.startswith(f"/{REPO}/raw/"):
+            if self.no_readme:
+                return httpx.Response(404, text="Not Found")
+            return httpx.Response(200, text=self.readme)
+        if path == f"/api/models/{REPO}":
+            return httpx.Response(200, json=self.card)
         if "/resolve/" in path:
             self.download_hits += 1
+            if self.resolve_forbidden:
+                return httpx.Response(403, json={"error": "403 Forbidden"})
             self.headers_seen.append(dict(request.headers))
             start = 0
             range_header = request.headers.get("range")
@@ -373,3 +448,174 @@ def test_a_player_cannot_browse_or_fetch(admin, hf):
         assert player.get("/api/v1/library/hf/search?q=story", headers=headers).status_code == 403
         assert player.post("/api/v1/library/fetch", headers=headers, json={"repo": REPO, "file": FILE}).status_code == 403
         assert player.get("/api/v1/library/jobs", headers=headers).status_code == 403
+
+
+# -- the token: kept encrypted, sent when set, never handed back -------------
+
+TOKEN = "hf_" + "t" * 30
+
+
+def set_token(c, value: str = TOKEN):
+    return c.put("/api/v1/library/hf/token", headers=h(c), json={"token": value})
+
+
+def token_state(c) -> dict:
+    return get(c, "/api/v1/library/hf/token")
+
+
+def test_token_status_says_whether_one_is_saved_and_never_shows_it(admin, hf):
+    """The page has to know "saved" from "add one", and that is all it may know."""
+    c = admin
+    hf(FakeHf(payload()))
+    assert token_state(c) == {"configured": False}
+    res = set_token(c)
+    assert res.status_code == 200, res.text
+    assert token_state(c) == {"configured": True}
+    assert TOKEN not in res.text
+
+
+def test_the_stored_token_is_encrypted_on_disk(admin, hf):
+    c = admin
+    hf(FakeHf(payload()))
+    set_token(c)
+    raw = (c.app.state.settings.home / "secrets.json").read_text()
+    assert TOKEN not in raw
+    # The store is the only thing allowed to turn it back into a token.
+    assert c.app.state.secret_store.get("huggingface.token") == TOKEN
+
+
+def test_a_token_with_a_space_in_it_is_not_a_token(admin, hf):
+    c = admin
+    hf(FakeHf(payload()))
+    res = set_token(c, "  hf_abc def  ")
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "invalid_token"
+    assert token_state(c) == {"configured": False}
+
+
+def test_deleting_the_token_stops_sending_it(admin, hf):
+    fake = hf(FakeHf(payload()))
+    c = admin
+    set_token(c)
+    get(c, "/api/v1/library/hf/search?q=story")
+    assert fake.auth["search"] == f"Bearer {TOKEN}"
+    assert c.delete("/api/v1/library/hf/token", headers=h(c)).status_code == 200
+    assert token_state(c) == {"configured": False}
+    get(c, "/api/v1/library/hf/search?q=story")
+    assert fake.auth["search"] is None
+
+
+def test_a_gated_repo_opens_for_a_token_and_says_what_is_missing_without_one(admin, hf):
+    fake = hf(FakeHf(payload()))
+    fake.token = TOKEN
+    c = admin
+    res = c.get("/api/v1/library/hf/search?q=story", headers=h(c))
+    assert res.status_code == 403
+    assert res.json()["error"]["code"] == "hf_gated"
+    assert "token" in res.json()["error"]["message"]
+    set_token(c)
+    assert get(c, "/api/v1/library/hf/search?q=story")["results"]
+
+
+def test_a_gated_file_blames_the_account_not_the_server(admin, hf):
+    """403 on the bytes is a terms problem, not a 502 to retry all afternoon."""
+    fake = hf(FakeHf(payload()))
+    c = admin
+    set_token(c)
+    fake.resolve_forbidden = True
+    assert fetch(c).status_code == 202
+    job = wait_job(c)
+    assert job["status"] == "failed"
+    assert "accept the terms" in job["error"]
+    # Coded, so the page offers a token instead of a retry.
+    assert job["error_code"] == "hf_gated"
+
+
+def test_a_download_job_never_carries_the_token(admin, hf):
+    """The job dict is what the browser polls; a token in it is a leaked token."""
+    fake = hf(FakeHf(payload()))
+    c = admin
+    set_token(c)
+    assert fetch(c).status_code == 202
+    job = wait_job(c)
+    assert job["status"] == "complete", job
+    assert fake.auth["tree"] == f"Bearer {TOKEN}"
+    assert fake.auth["download"] == f"Bearer {TOKEN}"
+    assert TOKEN not in json.dumps(get(c, "/api/v1/library/jobs"))
+
+
+# -- the model card: what the repo says about itself, before the bytes -------
+
+
+def test_reading_a_gated_repo_s_card_needs_the_token_too(admin, hf):
+    """A gate is a gate on the page as well as on the weights."""
+    fake = hf(FakeHf(payload()))
+    fake.token = TOKEN
+    c = admin
+    res = c.get(f"/api/v1/library/hf/card?repo={REPO}", headers=h(c))
+    assert res.status_code == 403
+    assert res.json()["error"]["code"] == "hf_gated"
+    res = c.get(f"/api/v1/library/hf/files?repo={REPO}", headers=h(c))
+    assert res.status_code == 403
+    set_token(c)
+    assert get(c, f"/api/v1/library/hf/card?repo={REPO}")["licences"] == ["llama3"]
+    assert get(c, f"/api/v1/library/hf/files?repo={REPO}")["files"]
+    assert fake.auth["card"] == f"Bearer {TOKEN}"
+    assert fake.auth["readme"] == f"Bearer {TOKEN}"
+
+
+def test_the_card_carries_the_licence_the_uploader_claimed(admin, hf):
+    fake = hf(FakeHf(payload()))
+    c = admin
+    card = get(c, f"/api/v1/library/hf/card?repo={REPO}")
+    assert card["licences"] == ["llama3"]
+    assert card["licence_note"] is None
+    assert card["url"] == f"https://huggingface.co/{REPO}"
+    # An open repo needs no token to read its own page.
+    assert fake.auth["card"] is None
+    assert fake.auth["readme"] is None
+
+
+def test_the_summary_is_prose_not_badges(admin, hf):
+    hf(FakeHf(payload()))
+    card = get(admin, f"/api/v1/library/hf/card?repo={REPO}")
+    assert card["summary"].startswith("Story Model is a story-tuned checkpoint")
+    assert "banner" not in card["summary"]
+    assert "|" not in card["summary"]
+
+
+def test_a_card_that_names_no_licence_says_so_rather_than_guessing(admin, hf):
+    fake = hf(FakeHf(payload()))
+    fake.card = {**CARD, "cardData": {}, "tags": ["gguf", "llama"]}
+    card = get(admin, f"/api/v1/library/hf/card?repo={REPO}")
+    assert card["licences"] == []
+    assert "read the page" in card["licence_note"]
+
+
+def test_a_licence_written_only_as_a_tag_is_still_found(admin, hf):
+    """Plenty of repos put the licence in the tags and leave the card body out."""
+    fake = hf(FakeHf(payload()))
+    fake.card = {**CARD, "cardData": {}, "tags": ["gguf", "license:mit"]}
+    assert get(admin, f"/api/v1/library/hf/card?repo={REPO}")["licences"] == ["mit"]
+
+
+def test_a_gated_repo_is_marked_gated_before_anyone_downloads(admin, hf):
+    fake = hf(FakeHf(payload()))
+    fake.card = {**CARD, "gated": "auto"}
+    assert get(admin, f"/api/v1/library/hf/card?repo={REPO}")["gated"] is True
+
+
+def test_a_repo_without_a_readme_still_has_a_card(admin, hf):
+    fake = hf(FakeHf(payload()))
+    fake.no_readme = True
+    card = get(admin, f"/api/v1/library/hf/card?repo={REPO}")
+    assert card["summary"] is None
+    assert card["readme_chars"] == 0
+    assert card["card_found"] is True
+
+
+def test_the_card_of_a_repo_that_is_not_there_is_a_404(admin, hf):
+    hf(FakeHf(payload()))
+    res = admin.get("/api/v1/library/hf/card?repo=No/Org", headers=h(admin))
+    assert res.status_code == 404
+    assert res.json()["error"]["code"] == "hf_not_found"

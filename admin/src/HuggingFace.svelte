@@ -23,6 +23,15 @@
   let jobs = $state([]);
   let timer = null;
 
+  // The card and the token are both about the same question: should this file
+  // be brought onto this machine at all.
+  let card = $state(null);
+  let cardLoading = $state(false);
+  let cardError = $state('');
+  let tokenState = $state(null); // { configured } | null while loading
+  let token = $state('');
+  let tokenBusy = $state(false);
+
   const size = (n) => {
     if (!n) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -52,10 +61,25 @@
     }
   }
 
+  async function loadCard(repo) {
+    cardLoading = true;
+    card = null;
+    cardError = '';
+    try {
+      card = await api.hfCard(repo);
+    } catch (e) {
+      // A card we could not read is still an answer about that repo — say which.
+      cardError = e.message;
+    } finally {
+      cardLoading = false;
+    }
+  }
+
   async function openRepo(repo) {
     loadingFiles = true;
     error = '';
     selected = { repo: repo.repo, files: [], url: repo.url };
+    loadCard(repo.repo);
     try {
       const res = await api.hfFiles(repo.repo);
       selected = { repo: repo.repo, files: res.files, url: repo.url };
@@ -66,6 +90,45 @@
       loadingFiles = false;
     }
   }
+
+  async function loadToken() {
+    try {
+      tokenState = await api.hfToken();
+    } catch (e) {
+      tokenState = { configured: false };
+    }
+  }
+
+  async function saveToken() {
+    tokenBusy = true;
+    error = '';
+    try {
+      tokenState = await api.setHfToken(token.trim());
+      token = '';
+      note = 'Token saved on this server. It is never shown again — paste a new one to replace it.';
+      if (selected) loadCard(selected.repo);
+    } catch (e) {
+      error = e.message;
+    } finally {
+      tokenBusy = false;
+    }
+  }
+
+  async function removeToken() {
+    tokenBusy = true;
+    error = '';
+    try {
+      tokenState = await api.deleteHfToken();
+      note = 'Token removed. Gated repos are gated again.';
+      if (selected) loadCard(selected.repo);
+    } catch (e) {
+      error = e.message;
+    } finally {
+      tokenBusy = false;
+    }
+  }
+
+  loadToken();
 
   async function grab(file) {
     error = '';
@@ -145,6 +208,30 @@
   </p>
   {#if note}<p class="ok-text">{note}</p>{/if}
   {#if error}<p class="error-text">{error}</p>{/if}
+  <details class="token">
+    <summary>
+      Hugging Face token —
+      {tokenState === null ? 'checking…' : tokenState.configured ? 'saved on this server' : 'none'}
+    </summary>
+    <p class="dim">
+      Only needed for repos whose terms you accepted with your own Hugging Face
+      account. It is kept in the same encrypted store as the provider keys, sent
+      to huggingface.co and nowhere else, and this page never reads it back.
+    </p>
+    <div class="row">
+      <input
+        type="password"
+        bind:value={token}
+        placeholder="hf_…"
+        autocomplete="off"
+        aria-label="Hugging Face token"
+      />
+      <button onclick={saveToken} disabled={tokenBusy || token.trim().length < 8}>Save token</button>
+      {#if tokenState?.configured}
+        <button onclick={removeToken} disabled={tokenBusy}>Remove</button>
+      {/if}
+    </div>
+  </details>
 </div>
 
 {#if results.length}
@@ -181,6 +268,36 @@
   </table>
 {/if}
 
+{#if card || cardLoading || cardError}
+  <div class="card">
+    <div class="row">
+      <strong>What the uploader says</strong>
+      {#if card?.gated}<span class="tag warn">gated</span>{/if}
+      <span class="grow"></span>
+      {#if card}<a href={card.url} target="_blank" rel="noreferrer">read the whole card</a>{/if}
+    </div>
+    {#if cardLoading}
+      <p class="dim">reading it…</p>
+    {:else if card}
+      <p class="licence">
+        Licence:
+        {#if card.licences.length}
+          {#each card.licences as licence (licence)}
+            <span class="tag">{licence}</span>
+          {/each}
+        {:else}
+          <span class="error-text">none named — {card.licence_note}</span>
+        {/if}
+        {#if card.custom_terms}
+          <span class="dim">and links its own terms file</span>
+        {/if}
+      </p>
+      {#if card.summary}<p class="dim summary">{card.summary}</p>{/if}
+    {/if}
+    {#if cardError}<p class="error-text">{cardError}</p>{/if}
+  </div>
+{/if}
+
 {#if selected}
   <div class="card">
     <div class="row">
@@ -191,7 +308,13 @@
         <option value="models">models — for llama.cpp</option>
         <option value="comfyui">comfyui — for image models</option>
       </select>
-      <button class="link" onclick={() => (selected = null)}>close</button>
+      <button
+        class="link"
+        onclick={() => {
+          selected = null;
+          card = null;
+          cardError = '';
+        }}>close</button>
     </div>
     {#if loadingFiles}
       <p class="dim">listing files…</p>
@@ -275,6 +398,11 @@
     margin-left: 6px;
   }
   .tag.warn { color: var(--warn, #c88); border-color: var(--warn, #c88); }
+  details.token { margin-top: 10px; font-size: 0.85rem; }
+  details.token summary { color: var(--text-dim); cursor: pointer; }
+  details.token input { margin-top: 8px; }
+  .licence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 0; }
+  .summary { margin: 6px 0 0; }
   .link { background: none; border: none; color: var(--accent); padding: 0; }
   progress { width: 100%; height: 8px; margin: 6px 0 2px; }
   .job { border-top: 1px solid var(--border); padding: 8px 0; }

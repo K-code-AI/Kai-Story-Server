@@ -18,6 +18,8 @@ from app.auth.deps import AdminUser, Db
 from app.core.errors import ApiError
 from app.library import catalogue, formats, huggingface
 
+HF_TOKEN_SECRET = huggingface.HF_TOKEN_SECRET
+
 router = APIRouter(prefix="/library", tags=["library"])
 
 # What an upstream "no" looks like to the browser. A gated repo is not our
@@ -136,6 +138,58 @@ def delete_asset(
     return catalogue.remove(db, roots, asset, delete_files=delete_files)
 
 
+def _hf_token(request: Request) -> str | None:
+    """The admin's Hugging Face token, read fresh on every call.
+
+    It lives in the SecretStore next to the provider keys. Reading it per
+    request rather than caching it on the client means a token set in one tab
+    is used by a search started in another, and that a delete really stops
+    sending it.
+    """
+    return request.app.state.secret_store.get(HF_TOKEN_SECRET)
+
+
+class HfTokenIn(BaseModel):
+    token: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/hf/token")
+def hf_token_status(request: Request, admin: AdminUser) -> dict:
+    """Whether a token is configured — the value itself never comes back.
+
+    This is a password into someone's account. The page needs to know whether
+    one is saved so it can say "saved" or "add one", and that is the entire
+    question a read is allowed to answer.
+    """
+    return {"configured": _hf_token(request) is not None}
+
+
+@router.put("/hf/token")
+def set_hf_token(request: Request, admin: AdminUser, body: HfTokenIn) -> dict:
+    """Save a token encrypted. Send another to replace it; there is no read-back.
+
+    Whitespace is the paste artifact we can actually fix, so it is trimmed.
+    Anything else space-shaped means the wrong thing was pasted, and saying so
+    beats accepting a token that fails on the first gated repo.
+    """
+    token = body.token.strip()
+    if len(token) < 8 or any(c.isspace() for c in token):
+        raise ApiError(
+            "invalid_token",
+            "A Hugging Face token is one unbroken string of at least 8 characters.",
+            422,
+        )
+    request.app.state.secret_store.put(HF_TOKEN_SECRET, token)
+    return {"configured": True}
+
+
+@router.delete("/hf/token")
+def delete_hf_token(request: Request, admin: AdminUser) -> dict:
+    """Forget the token. Searches keep working; gated repos go back to being gated."""
+    request.app.state.secret_store.delete(HF_TOKEN_SECRET)
+    return {"configured": False}
+
+
 @router.get("/hf/search")
 def hf_search(
     request: Request, admin: AdminUser, q: str = "", limit: int = 25, gguf_only: bool = True
@@ -149,7 +203,12 @@ def hf_search(
     return {
         "query": q,
         "results": _hf(
-            huggingface.search, request.app.state.hf_client, q, limit=limit, gguf_only=gguf_only
+            huggingface.search,
+            request.app.state.hf_client,
+            q,
+            limit=limit,
+            gguf_only=gguf_only,
+            token=_hf_token(request),
         ),
     }
 
@@ -157,7 +216,21 @@ def hf_search(
 @router.get("/hf/files")
 def hf_files(request: Request, admin: AdminUser, repo: str, revision: str = "main") -> dict:
     """What one repo holds, with the size and sha256 to pre-flight a download."""
-    return _hf(huggingface.file_list, request.app.state.hf_client, repo, revision)
+    return _hf(
+        huggingface.file_list, request.app.state.hf_client, repo, revision, _hf_token(request)
+    )
+
+
+@router.get("/hf/card")
+def hf_card(request: Request, admin: AdminUser, repo: str, revision: str = "main") -> dict:
+    """What the repo's own page says: licence, summary, whether it is gated.
+
+    Read before the download, because a licence and a gate are both things an
+    admin would rather know while the file is still somebody else's bytes.
+    """
+    return _hf(
+        huggingface.model_card, request.app.state.hf_client, repo, revision, _hf_token(request)
+    )
 
 
 @router.post("/fetch", status_code=202)
@@ -175,6 +248,7 @@ def fetch_file(request: Request, admin: AdminUser, body: FetchIn) -> dict:
         revision=body.revision,
         root=body.root,
         path=body.path,
+        token=_hf_token(request),
     )
     return {"job": job.as_dict()}
 

@@ -48,6 +48,7 @@ class Job:
     done_bytes: int = 0
     status: str = "running"  # running | complete | linked | already | failed | cancelled
     error: str | None = None
+    error_code: str | None = None
     asset_id: int | None = None
     method: str | None = None  # download | hardlink
     started_at: float = field(default_factory=time.time)
@@ -68,6 +69,7 @@ class Job:
             "pct": round(self.done_bytes * 100 / self.total_bytes, 1) if self.total_bytes else None,
             "status": self.status,
             "error": self.error,
+            "error_code": self.error_code,
             "asset_id": self.asset_id,
             "method": self.method,
             "started_at": self.started_at,
@@ -99,6 +101,7 @@ class FetchJobs:
         revision: str = "main",
         root: str = "models",
         path: str | None = None,
+        token: str | None = None,
     ) -> Job:
         """Pre-flight synchronously, then hand the bytes to a thread.
 
@@ -106,6 +109,10 @@ class FetchJobs:
         all happen on the request, because each one can answer without moving
         gigabytes and an admin would rather hear it now than watch a progress
         bar crawl towards a failure.
+
+        `token` rides along as an argument to the worker rather than a field on
+        the job: the job is what the browser polls, and a token has no business
+        appearing in it.
         """
         rel = path or Path(file).name
         dest = self._state.storage_roots.resolve(f"{root}:{rel}")
@@ -114,7 +121,7 @@ class FetchJobs:
         if existing is not None and existing.status == "running":
             return existing  # type: ignore[return-value]
 
-        listing = huggingface.file_list(self._state.hf_client, repo, revision)
+        listing = huggingface.file_list(self._state.hf_client, repo, revision, token)
         match = next((f for f in listing["files"] if f["file"] == file), None)
         if match is None:
             raise ApiError(
@@ -141,11 +148,15 @@ class FetchJobs:
         self._check_space(job, dest)
 
         job.method = "download"
-        return self._registry.start_once(job, lambda running: self._fetch(running, dest, match))
+        return self._registry.start_once(
+            job, lambda running: self._fetch(running, dest, match, token)
+        )
 
     # -- worker -------------------------------------------------------------
 
-    def _fetch(self, job: Job, dest: Path, match: dict[str, Any]) -> None:
+    def _fetch(
+        self, job: Job, dest: Path, match: dict[str, Any], token: str | None = None
+    ) -> None:
         last_publish = [0.0]
 
         def progress(done: int, total: int | None) -> None:
@@ -168,6 +179,7 @@ class FetchJobs:
                 on_progress=progress,
                 stop_event=job.cancel,
                 client=self._state.hf_client,
+                auth_token=token,
             )
         except DownloadError as exc:
             if str(exc) == CANCELLED:
@@ -175,6 +187,10 @@ class FetchJobs:
                 # the admin wondering whether the half-written file is garbage.
                 job.error = "stopped; the partial file stays put and the next attempt resumes it"
                 raise Cancelled() from None
+            if getattr(exc, "code", None) == "hf_gated":
+                # A refusal aimed at the account, not at us: it belongs beside the
+                # token field, not in a list of server faults.
+                raise ApiError("hf_gated", str(exc), 403) from None
             raise ApiError("download_failed", str(exc), 502) from None
         digest = catalogue.checksum_of(dest)
         claimed = match.get("sha256")
