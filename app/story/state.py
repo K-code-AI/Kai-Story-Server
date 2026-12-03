@@ -20,7 +20,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from app.story import dice
+from app.story import dice, sheets
 
 STATE_VERSION = 1
 
@@ -386,22 +386,39 @@ def _op_flag_clear(state: dict, payload: dict, ctx: dict) -> dict:
 
 
 def _op_check_roll(state: dict, payload: dict, ctx: dict) -> dict:
-    """The model proposes the test; the dice decide the outcome."""
+    """The model proposes the test; the sheet and the dice decide the rest.
+
+    The bonus is not up for offer. Whatever skill the proposal names is looked
+    up in this story's own stats, and a number typed into the proposal is
+    treated as a circumstance and capped — see `app/story/sheets.py`.
+    """
     try:
         dc = _num(payload, "dc", 1, dice.MAX_DC)
-        skill = payload.get("skill")
-        bonus = _num(payload, "bonus", -dice.MAX_MODIFIER, dice.MAX_MODIFIER) if "bonus" in payload else 0
+        asked = _num(payload, "bonus", -dice.MAX_MODIFIER, dice.MAX_MODIFIER) if "bonus" in payload else 0
         expression = payload.get("expression") or "1d20"
+        sheet = sheets.bonus(state, payload.get("skill"))
+        circumstance, capped = sheets.circumstance(asked)
         result = dice.check(
             dc=int(dc),
-            skill=skill if isinstance(skill, str) else None,
-            bonus=int(bonus),
+            skill=sheet["skill_label"],
+            bonus=sheet["skill_value"] + circumstance,
             expression=expression if isinstance(expression, str) else "1d20",
             rng=ctx.get("rng"),
         )
     except dice.DiceError as exc:
         raise Reject("bad_dice", str(exc)) from None
     row = result.as_dict()
+    row.update(sheet)
+    row["circumstance"] = circumstance
+    if capped:
+        # The asked-for number stays in the record. A proposal that tried to
+        # buy a success should be legible to whoever reads the audit later.
+        row["bonus_requested"] = int(asked)
+        row["note"] = (
+            f"a bonus of {int(asked)} was asked for; a circumstance is worth "
+            f"{circumstance:+d}, so the roll used the sheet's "
+            f"{sheet['skill_value']:+d} plus {circumstance:+d}"
+        )
     state["checks"].append(row)
     state["checks"] = state["checks"][-MAX_CHECKS_KEPT:]
     return row
@@ -542,9 +559,14 @@ def state_block(state: dict, budget: int = 1_200) -> str:
     if s["checks"]:
         rolls = []
         for c in s["checks"]:
-            bonus = c.get("bonus") or 0
             label = c.get("skill") or "check"
-            tail = f"{bonus:+d}" if bonus else ""
+            bonus = c.get("bonus") or 0
+            source = c.get("source")
+            why = " sheet" if source == "sheet" else (" untrained" if source == "untrained" else "")
+            if bonus:
+                tail = f" {bonus:+d}{why}"
+            else:
+                tail = why
             rolls.append(
                 f"{label} DC{c.get('dc')} → {c.get('total')}{tail}"
                 f" {'success' if c.get('success') else 'failure'}"

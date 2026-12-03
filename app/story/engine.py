@@ -58,9 +58,11 @@ Allowed ops (extra keys are ignored, unknown ops are refused):
   equip.set {{slot, item}}            quest.add {{name, note}}
   quest.status {{name, status: active|done|failed}}
   relationship.delta {{with, delta}}  flag.set {{name, value}}
-  flag.clear {{name}}                 check.roll {{skill, dc, bonus}}
+  flag.clear {{name}}                 check.roll {{skill, dc}}
 Never invent a dice result: when chance decides something, propose
-`check.roll` and narrate whatever the server reports next turn. Keep changes
+`check.roll` with a skill name and a difficulty, and narrate whatever the
+server reports next turn. The modifier comes from the stats above, not from
+you: a `bonus` you type is read as a circumstance and capped. Keep changes
 sparse and justified — at most 6 per turn.
 
 Reply with ONLY a JSON object — no markdown, no code fences, no preamble;

@@ -86,7 +86,10 @@ def resolve_check(
     """Roll a check the server decides, not the model and not the player.
 
     It goes in as one `check.roll` proposal so the outcome is journalled and
-    shows up in next turn's context like any other committed change.
+    shows up in next turn's context like any other committed change. Naming a
+    skill that the story's stats carry takes the modifier from there; `bonus`
+    is a circumstance and is capped, with the asked-for number left in the
+    audit row so an inflated request stays visible.
     """
     story = _get_visible_story(db, user, story_id)
     proposal = {"op": "check.roll", "dc": body.dc, "bonus": body.bonus}

@@ -19,8 +19,27 @@ from typing import Any
 from sqlalchemy import select
 
 from app.core.ws import EventBus, publish_event
-from app.db.models import StateChange, StoryState, utcnow
+from app.db.models import Character, StateChange, Story, StoryState, utcnow
+from app.story import sheets
 from app.story import state as rules
+
+
+def _starting_doc(db, story_id: int) -> dict:
+    """A story inherits its character's numbers, then keeps its own.
+
+    The library character is a template, not the player: two saves of the same
+    imported hero have to be allowed to drift apart, and a check in one must
+    never rewrite the other's sheet. So the numbers are copied once, at the
+    moment this story's state document is born, and every later change lands on
+    the story's copy.
+    """
+    character_id = db.scalar(select(Story.character_id).where(Story.id == story_id))
+    if not character_id:
+        return rules.empty_state()
+    seeded = sheets.seed_stats(db.scalar(select(Character.stats).where(Character.id == character_id)))
+    if not seeded:
+        return rules.empty_state()
+    return rules.normalize_state({**rules.empty_state(), "stats": seeded})
 
 
 def load_doc(db, story_id: int) -> tuple[dict, int]:
@@ -32,7 +51,7 @@ def load_doc(db, story_id: int) -> tuple[dict, int]:
     """
     row = db.get(StoryState, story_id)
     if row is None:
-        row = StoryState(story_id=story_id, data=rules.empty_state(), revision=0)
+        row = StoryState(story_id=story_id, data=_starting_doc(db, story_id), revision=0)
         db.add(row)
         db.commit()
         db.refresh(row)
@@ -42,7 +61,7 @@ def load_doc(db, story_id: int) -> tuple[dict, int]:
 def _revision_row(db, story_id: int) -> StoryState:
     row = db.get(StoryState, story_id)
     if row is None:  # load_doc created it; defensive for callers that skip it
-        row = StoryState(story_id=story_id, data=rules.empty_state(), revision=0)
+        row = StoryState(story_id=story_id, data=_starting_doc(db, story_id), revision=0)
         db.add(row)
         db.flush()
     return row

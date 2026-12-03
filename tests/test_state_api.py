@@ -13,6 +13,8 @@ from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
 
+from app.story import sheets
+
 
 def h(c):
     return {"Authorization": f"Bearer {c.admin_token}"}
@@ -414,3 +416,100 @@ def test_state_changes_are_durable_events(bootstrapped_client):
     after = changes[0]["seq"]
     tail = c.get(f"/api/v1/events?after_seq={after}", headers=h(c)).json()["items"]
     assert [e["type"] for e in tail if e["type"] == "state.change"] == ["state.change"]
+
+
+# --------------------------------------------------------------- skill sheets
+
+
+def _character(c, name, stats):
+    res = c.post(
+        "/api/v1/characters", headers=h(c), json={"name": name, "stats": stats}
+    )
+    assert res.status_code == 201, res.text
+    return res.json()["id"]
+
+
+def test_a_story_begins_with_the_numbers_on_its_character(bootstrapped_client):
+    """A check is only as honest as the sheet behind it, and the sheet has to
+    exist before the first roll: importing a hero with persuasion 6 should not
+    mean rolling untrained forever."""
+    c = bootstrapped_client
+    seed_narrative_mock(c)
+    cid = _character(
+        c,
+        "Ilva",
+        {"attributes": {"grace": 3}, "skills": {"persuasion": 6}, "notes": "loud"},
+    )
+    sid = c.post(
+        "/api/v1/stories",
+        headers=h(c),
+        json={"title": "Ilva ashore", "premise": "P", "character_id": cid},
+    ).json()["story"]["id"]
+
+    state = c.get(f"/api/v1/stories/{sid}/state", headers=h(c)).json()["state"]
+    assert state["stats"] == {"grace": 3, "persuasion": 6}
+
+    res = c.post(
+        f"/api/v1/stories/{sid}/checks", headers=h(c), json={"dc": 12, "skill": "Persuasion"}
+    ).json()
+    assert res["status"] == "committed"
+    assert res["result"]["source"] == "sheet"
+    assert res["result"]["stat"] == "persuasion"
+    assert res["result"]["skill_value"] == 6 and res["result"]["bonus"] == 6
+
+
+def test_two_saves_of_one_character_drift_apart(bootstrapped_client):
+    """The library character is a template. Learning in one save must not
+    rewrite the other, or the character sheet, or the next campaign starts
+    with numbers nobody earned."""
+    c = bootstrapped_client
+    seed_narrative_mock(c)
+    cid = _character(c, "Ilva", {"skills": {"persuasion": 6}})
+    made = []
+    for title in ("Ilva in the harbour", "Ilva in the hills"):
+        made.append(
+            c.post(
+                "/api/v1/stories",
+                headers=h(c),
+                json={"title": title, "premise": "P", "character_id": cid},
+            ).json()["story"]["id"]
+        )
+    first, second = made
+
+    c.post(
+        f"/api/v1/stories/{first}/state/changes",
+        headers=h(c),
+        json={"changes": [{"op": "stat.delta", "name": "persuasion", "delta": 4}]},
+    )
+
+    def stats_of(story_id):
+        return c.get(f"/api/v1/stories/{story_id}/state", headers=h(c)).json()["state"]["stats"]
+
+    assert stats_of(first)["persuasion"] == 10
+    assert stats_of(second)["persuasion"] == 6
+    assert c.get(f"/api/v1/characters/{cid}", headers=h(c)).json()["stats"] == {
+        "skills": {"persuasion": 6}
+    }
+
+
+def test_an_inflated_bonus_is_capped_and_stays_visible(bootstrapped_client):
+    """The point is not that +40 is refused — it is that the roll still happens
+    with a number that cannot decide anything, and the audit row keeps the
+    number someone asked for so the attempt is legible afterwards."""
+    c = bootstrapped_client
+    seed_narrative_mock(c)
+    sid = new_story(c, h(c))
+
+    res = c.post(
+        f"/api/v1/stories/{sid}/checks",
+        headers=h(c),
+        json={"dc": 40, "skill": "stealth", "bonus": 40},
+    ).json()
+    assert res["status"] == "committed"
+    assert res["result"]["bonus"] == sheets.CIRCUMSTANCE_BOUND
+    assert res["result"]["bonus_requested"] == 40
+    assert res["result"]["success"] is False
+
+    row = c.get(f"/api/v1/stories/{sid}/state/changes", headers=h(c)).json()["changes"][0]
+    assert row["op"] == "check.roll"
+    assert "40" in json.dumps(row["result"])
