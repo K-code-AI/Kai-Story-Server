@@ -51,4 +51,6 @@ class LlamaCppBackend(OpenAICompatBackend):
             caps.context_length = int(n_ctx)
         supports_embedding = bool(props.get("embedding", False))
         caps.embeddings = caps.embeddings or supports_embedding
+        # Grammar-constrained JSON is a llama.cpp core feature.
+        caps.structured_output = True
         return caps

@@ -70,13 +70,16 @@ TIERS: list[dict] = [
             "flash_attn": True,
             "reasoning_off": True,  # Qwen3 thinking would eat the whole output budget
         },
-        "estimates": {"vram_mb": 6000, "tok_per_sec": [35, 60], "ram_gb": 40},
+        "estimates": {"vram_mb": 3300, "tok_per_sec": [28, 55], "ram_gb": 40},
         "pros": [
             "30B-class quality from 3B active experts",
-            "Only ~5–6 GB VRAM via expert offload — ComfyUI can coexist",
+            "Measured on RTX 5070: 3.3 GB VRAM via expert offload — ComfyUI coexists easily",
             "Strong multilingual storytelling",
         ],
-        "cons": ["Wants ~40 GB system RAM free for experts", "Slower than Swift"],
+        "cons": [
+            "Wants ~40 GB system RAM free for experts",
+            "Slower than Swift; ~9 GB VRAM variant (fewer experts offloaded) is faster but leaves no room for ComfyUI",
+        ],
         "coexist_with_comfyui": True,
     },
     {

@@ -32,6 +32,9 @@ class GenerationRequest(BaseModel):
     # story/user attribution for logging + later per-story overrides
     story_id: int | None = None
     user_id: int | None = None
+    # Ask for a machine-parseable object when the backend can guarantee one
+    # (caps.structured_output → response_format json_object). Story turns set it.
+    json_contract: bool = False
 
 
 class GenerationResult(BaseModel):

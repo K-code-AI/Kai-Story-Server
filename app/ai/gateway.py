@@ -147,6 +147,7 @@ class Gateway:
         messages: list,
         story_id: int | None = None,
         user_id: int | None = None,
+        json_contract: bool = False,
     ) -> AsyncIterator[tuple[str, ResolvedBackend]]:
         """Yields ('resolved', meta) then ('delta', text)… then ('done', meta).
 
@@ -159,6 +160,7 @@ class Gateway:
             params=SamplingParams(**meta.params),
             story_id=story_id,
             user_id=user_id,
+            json_contract=json_contract,
         )
         yield ("resolved", meta)
         async for delta in backend.generate_stream(req):
@@ -171,6 +173,7 @@ class Gateway:
         messages: list,
         story_id: int | None = None,
         user_id: int | None = None,
+        json_contract: bool = False,
     ):
         with self._session_factory() as db:
             backend, meta = self.resolve(db, task, user_id)
@@ -179,6 +182,7 @@ class Gateway:
             params=SamplingParams(**meta.params),
             story_id=story_id,
             user_id=user_id,
+            json_contract=json_contract,
         )
         result = await backend.generate(req)
         result.dropped_params = meta.dropped_params

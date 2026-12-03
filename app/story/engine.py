@@ -9,6 +9,7 @@ A turn is: player action → gateway (task=narrative) → structured
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 from sqlalchemy import select
@@ -38,7 +39,8 @@ Rules:
 - The player's actions have concrete, fair consequences; the world reacts.
 - Never write the player's dialogue or decisions for them.
 
-Reply with ONLY a JSON object — no markdown, no code fences — exactly:
+Reply with ONLY a JSON object — no markdown, no code fences, no preamble;
+your reply's first character must be the opening brace. Exactly:
 {{"narrative": "<the story continuation>", "choices": ["<suggested action 1>", "<suggested action 2>", "<suggested action 3>"]}}
 Give 3 to 5 short, concrete choices in the player's voice. The player may also type any free-form action.
 """
@@ -58,6 +60,20 @@ def build_system_prompt(story: Story) -> str:
     )
 
 
+def _canonical_assistant(t: StoryTurn) -> str:
+    """Normalized transcript for context assembly. Echoing raw prose from a
+    slipped turn teaches the model that prose is fine; replaying the
+    canonical JSON we actually parsed keeps the contract alive."""
+    if t.raw and t.raw.startswith("__error__"):
+        return ""
+    if t.narrative:
+        return json.dumps(
+            {"narrative": t.narrative, "choices": t.choices or []},
+            ensure_ascii=False,
+        )
+    return (t.raw or "").strip()
+
+
 def assemble_messages(
     story: Story, turns: list[StoryTurn], current_action: str | None = None,
     repair_from: str | None = None,
@@ -68,9 +84,12 @@ def assemble_messages(
     kept: list[tuple] = []
     used = 0
     for t in reversed(turns):
+        assistant = _canonical_assistant(t)
+        if not assistant:
+            continue  # failed turns add nothing but noise
         pair = (
             ChatMessage(role="user", content=t.user_input or OPENING_ACTION),
-            ChatMessage(role="assistant", content=t.raw or t.narrative or ""),
+            ChatMessage(role="assistant", content=assistant),
         )
         cost = len(pair[0].content) + len(pair[1].content)
         if kept and used + cost > CONTEXT_CHAR_BUDGET:
@@ -201,7 +220,8 @@ async def _generate(gateway, story_id: int, user_id: int | None, messages: list,
     dropped: list[str] = []
 
     async for kind, payload in gateway.generate_stream(
-        "narrative", messages, story_id=story_id, user_id=user_id
+        "narrative", messages, story_id=story_id, user_id=user_id,
+        json_contract=True,
     ):
         if kind == "resolved":
             model = payload.model
@@ -219,7 +239,8 @@ async def _generate(gateway, story_id: int, user_id: int | None, messages: list,
         retry_msgs = assemble_messages_from(messages, raw)
         raw2_parts: list[str] = []
         async for kind, payload in gateway.generate_stream(
-            "narrative", retry_msgs, story_id=story_id, user_id=user_id
+            "narrative", retry_msgs, story_id=story_id, user_id=user_id,
+            json_contract=True,
         ):
             if kind == "delta":
                 raw2_parts.append(payload)

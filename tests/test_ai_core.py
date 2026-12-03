@@ -233,6 +233,43 @@ async def test_openai_compat_extra_body_merged():
 
 
 @pytest.mark.asyncio
+async def test_openai_compat_json_contract_uses_response_format():
+    from app.ai.backends.openai_compat import OpenAICompatBackend
+    from app.ai.types import GenerationRequest
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                'data: {"choices":[{"delta":{"content":"{}"}}]}\n\ndata: [DONE]\n\n'
+            ).encode(),
+        )
+
+    caps = Capabilities(supported_params=[], structured_output=True)
+    backend = OpenAICompatBackend(
+        "http://fake/v1", None, "m", caps=caps, transport=httpx.MockTransport(handler)
+    )
+    req = GenerationRequest(
+        messages=[ChatMessage(role="user", content="go")], json_contract=True
+    )
+    await backend.generate(req)
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+
+    # Without the capability the field must not be sent (providers 400 on it).
+    backend_no = OpenAICompatBackend(
+        "http://fake/v1", None, "m",
+        caps=Capabilities(supported_params=[]),
+        transport=httpx.MockTransport(handler),
+    )
+    await backend_no.generate(req)
+    assert "response_format" not in captured["body"]
+
+
+@pytest.mark.asyncio
 async def test_openai_compat_http_error_raises():
     from app.ai.backends.openai_compat import OpenAICompatBackend
     from app.ai.types import GenerationRequest

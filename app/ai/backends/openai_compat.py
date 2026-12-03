@@ -85,6 +85,10 @@ class OpenAICompatBackend(Backend):
                 body[OPENAI_PARAM_NAMES[key]] = value
             elif key in PASSTHROUGH_PARAMS:
                 body[key] = value
+        # Grammar-constrained output where the backend guarantees it: this is
+        # what keeps story turns parseable on small local models.
+        if req.json_contract and self._caps.structured_output:
+            body["response_format"] = {"type": "json_object"}
         # Profile-level verbatim extras (chat_template_kwargs etc.), merged last.
         if self._extra_body:
             body.update(self._extra_body)

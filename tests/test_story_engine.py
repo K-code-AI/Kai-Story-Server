@@ -60,6 +60,37 @@ def test_parser_non_json_is_prose():
     assert parsed.choices == []
 
 
+def test_parser_accepts_key_drift():
+    # Measured: abliterated Qwen3.6 sometimes emits "narr"/"narration".
+    for key in ("narr", "narration"):
+        text = f'{{"{key}": "You dive.", "choices": ["Surface"]}}'
+        _, parsed = feed_all(text)
+        assert parsed.valid_json, key
+        assert parsed.narrative == "You dive."
+        assert parsed.choices == ["Surface"]
+
+
+def test_context_echo_is_canonical_json():
+    from app.db.models import Story, StoryTurn
+    from app.story.engine import assemble_messages
+
+    story = Story(id=1, owner_id=1, title="T", premise="P")
+    slipped = StoryTurn(
+        seq=1, user_input="act", raw="Plain prose reply.",
+        narrative="Plain prose reply.", choices=[],
+    )
+    failed = StoryTurn(seq=2, user_input="act2", raw="__error__:boom")
+    msgs = assemble_messages(story, [slipped, failed], current_action="go")
+    roles = [m.role for m in msgs]
+    # the failed turn vanishes entirely; the slipped one is replayed as JSON
+    assert roles == ["system", "user", "assistant", "user"]
+    import json as _json
+
+    echoed = _json.loads(msgs[2].content)
+    assert echoed == {"narrative": "Plain prose reply.", "choices": []}
+    assert msgs[3].content == "go"
+
+
 # ---------- repair retry (engine-level, fake gateway) ----------
 
 
@@ -68,9 +99,13 @@ class FakeGateway:
 
     def __init__(self) -> None:
         self.calls = 0
+        self.json_flags: list[bool] = []
 
-    async def generate_stream(self, task, messages, story_id=None, user_id=None):
+    async def generate_stream(
+        self, task, messages, story_id=None, user_id=None, json_contract=False
+    ):
         self.calls += 1
+        self.json_flags.append(json_contract)
         class Meta:
             model = "fake-1"
             dropped_params: list[str] = []
@@ -98,6 +133,7 @@ def test_repair_retry_used():
 
     raw, narrative, choices, model, dropped = asyncio.run(run())
     assert gw.calls == 2
+    assert gw.json_flags == [True, True]  # contract asked on every attempt
     assert narrative == "Repaired tale."
     assert choices == ["Go on"]
     assert model == "fake-1"

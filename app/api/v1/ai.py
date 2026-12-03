@@ -184,7 +184,11 @@ def delete_profile(profile_id: int, admin: AdminUser, db: Db, request: Request) 
 def _default_caps(kind: str) -> dict:
     if kind == "mock":
         return MockBackend().capabilities().model_dump()
-    return Capabilities().model_dump()
+    caps = Capabilities()
+    if kind == "llamacpp":
+        # llama.cpp enforces response_format json_object via grammar.
+        caps.structured_output = True
+    return caps.model_dump()
 
 
 # -- task routing ------------------------------------------------------

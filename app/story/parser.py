@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 
 MAX_CHOICES = 5
 
-_NARR_RE = re.compile(r'"narrative"\s*:\s*"((?:[^"\\]|\\.)*)"', re.DOTALL)
+_NARR_RE = re.compile(
+    r'"(?:narrative|narration|narr)"\s*:\s*"((?:[^"\\]|\\.)*)"', re.DOTALL
+)
 _CHOICES_RE = re.compile(r'"choices"\s*:\s*\[(.*?)\]', re.DOTALL)
 _STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
@@ -114,12 +116,16 @@ class NarrativeStreamParser:
                 obj = json.loads(candidate[start : end + 1])
             else:
                 obj = json.loads(candidate)
-            if isinstance(obj, dict) and isinstance(obj.get("narrative"), str):
-                return ParsedTurn(
-                    narrative=obj["narrative"],
-                    choices=_clean_choices(obj.get("choices") or []),
-                    valid_json=True,
-                )
+            if isinstance(obj, dict):
+                # Small models occasionally typo the key (narr/narration);
+                # accept the near-misses rather than forcing a repair round.
+                for key in ("narrative", "narration", "narr"):
+                    if isinstance(obj.get(key), str):
+                        return ParsedTurn(
+                            narrative=obj[key],
+                            choices=_clean_choices(obj.get("choices") or []),
+                            valid_json=True,
+                        )
         except (json.JSONDecodeError, ValueError):
             pass
         # 2) regex salvage
