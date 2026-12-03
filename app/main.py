@@ -66,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         yield
         application.state.llamacpp.shutdown_all()
+        application.state.comfy.shutdown()
         application.state.hf_client.close()
 
     application = FastAPI(
@@ -133,6 +134,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if row and isinstance(row.value, str):
                 llamacpp.binary = row.value
     application.state.llamacpp = llamacpp
+
+    # Image engine. Only an address is remembered; whether it answers is asked
+    # fresh, because a ComfyUI that is off right now is a normal evening and not
+    # a reason for Kai to refuse to start.
+    from app.images.jobs import ImageJobs
+    from app.runtime.comfyui import ComfyEngine
+
+    comfy = ComfyEngine(settings.home / "comfyui.json")
+    env_url = os.environ.get("KAI_COMFY_URL")
+    if env_url:
+        try:
+            comfy.set_url(env_url)
+        except Exception:  # noqa: BLE001 — a bad env var must not stop the boot
+            log.warning("ignoring KAI_COMFY_URL=%s", env_url)
+    application.state.comfy = comfy
+    application.state.image_jobs = ImageJobs(application.state, comfy)
 
     install_error_handlers(application)
 

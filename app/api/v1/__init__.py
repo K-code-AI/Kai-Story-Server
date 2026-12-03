@@ -8,6 +8,7 @@ from app.api.v1 import (
     cards,
     characters,
     events,
+    images,
     library,
     media,
     memories,
@@ -38,5 +39,7 @@ api_router.include_router(ai.router)
 api_router.include_router(runtime.router)
 # Any logged-in player: portraits and covers belong to the stories they read.
 api_router.include_router(media.router)
+# Players draw, admins decide which engine draws — see the module docstring.
+api_router.include_router(images.router)
 # Admin-only: the model catalogue describes this machine's filesystem.
 api_router.include_router(library.router)

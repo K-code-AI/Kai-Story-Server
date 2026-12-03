@@ -7,3 +7,4 @@ pydantic-settings>=2.3
 cryptography>=42.0
 httpx>=0.27
 sqlite-vec>=0.1.9
+websockets>=12.0
