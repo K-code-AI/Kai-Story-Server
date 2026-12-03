@@ -204,6 +204,7 @@ class Story(Base):
         ForeignKey("characters.id", ondelete="SET NULL"), default=None, index=True
     )
     genre: Mapped[str | None] = mapped_column(String(60), default=None)
+    tags: Mapped[Any] = mapped_column(JSON, default=list)
     cover_image: Mapped[str | None] = mapped_column(String(500), default=None)  # path ref, M4 fills
     status: Mapped[str] = mapped_column(String(16), default="open")  # open|archived
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -213,6 +214,9 @@ class Story(Base):
 
     turns: Mapped[list[StoryTurn]] = relationship(
         back_populates="story", cascade="all, delete-orphan", order_by="StoryTurn.seq"
+    )
+    chapters: Mapped[list["Chapter"]] = relationship(
+        back_populates="story", cascade="all, delete-orphan", order_by="Chapter.position"
     )
 
 
@@ -235,9 +239,84 @@ class StoryTurn(Base):
     choices: Mapped[Any] = mapped_column(JSON, default=list)
     raw: Mapped[str] = mapped_column(Text, default="")
     model: Mapped[str | None] = mapped_column(String(191), default=None)
+    scene_id: Mapped[int | None] = mapped_column(
+        ForeignKey("scenes.id", ondelete="SET NULL"), default=None, index=True
+    )
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     story: Mapped[Story] = relationship(back_populates="turns")
+
+
+# ---------------------------------------------------------------------------
+# VN structure: turns grouped into scenes, scenes into chapters (M2e)
+#
+# Groundwork, not a director. Nothing here decides what happens in a story;
+# it gives the client something to point at — "resume Chapter 2", a per-scene
+# background slot that stays empty until image generation lands in M4, and a
+# portrait slot per scene so the cast of a scene is knowable without reading
+# every turn in it.
+# ---------------------------------------------------------------------------
+
+
+class Chapter(Base):
+    """A numbered stretch of one story. Position is the display order."""
+
+    __tablename__ = "chapters"
+    __table_args__ = (
+        UniqueConstraint("story_id", "position", name="uq_chapter_story_position"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    story_id: Mapped[int] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, default=1)
+    title: Mapped[str] = mapped_column(String(200), default="Chapter 1")
+    summary: Mapped[str | None] = mapped_column(Text, default=None)
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open|closed
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    story: Mapped[Story] = relationship(back_populates="chapters")
+    scenes: Mapped[list["Scene"]] = relationship(
+        back_populates="chapter",
+        cascade="all, delete-orphan",
+        order_by="Scene.position",
+    )
+
+
+class Scene(Base):
+    """One continuous beat: one place, one cast, one background image slot.
+
+    `background_ref` and `portrait_ref` are storage refs (`data:...`) that M4
+    fills. They exist now so the client can render the slot as empty instead
+    of inventing its own idea of where a scene has no picture.
+    """
+
+    __tablename__ = "scenes"
+    __table_args__ = (
+        UniqueConstraint("chapter_id", "position", name="uq_scene_chapter_position"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    story_id: Mapped[int] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), index=True
+    )
+    chapter_id: Mapped[int] = mapped_column(
+        ForeignKey("chapters.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, default=1)
+    title: Mapped[str | None] = mapped_column(String(200), default=None)
+    location: Mapped[str | None] = mapped_column(String(200), default=None)
+    background_ref: Mapped[str | None] = mapped_column(String(500), default=None)
+    portrait_ref: Mapped[str | None] = mapped_column(String(500), default=None)
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open|closed
+    opened_at_seq: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    closed_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+
+    chapter: Mapped[Chapter] = relationship(back_populates="scenes")
 
 
 # ---------------------------------------------------------------------------

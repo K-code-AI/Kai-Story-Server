@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from app.core.errors import not_found
 from app.core.ws import publish_event
+from app.story import scenes
 from app.db.models import Character, Story, StoryTurn, World, utcnow
 from app.story import memory_service
 from app.story import state as rules
@@ -41,7 +42,7 @@ Story: {title}
 {world_block}Premise: {premise}
 Player character: {character}
 Tone: {tone}
-{state_block}{memory_block}
+{scene_block}{state_block}{memory_block}
 Rules:
 - Write in second person ("you"), vivid but tight: 1–3 paragraphs per turn.
 - Maintain continuity with everything that happened before.
@@ -121,7 +122,8 @@ def _world_block(world) -> str:
 
 
 def build_system_prompt(
-    story: Story, world=None, character=None, state_doc=None, memory_block: str | None = None
+    story: Story, world=None, character=None, state_doc=None,
+    memory_block: str | None = None, scene: dict | None = None,
 ) -> str:
     return SYSTEM_PROMPT.format(
         title=story.title,
@@ -129,9 +131,27 @@ def build_system_prompt(
         premise=story.premise or "An open-ended adventure; invent a compelling setting.",
         character=_character_line(character, story),
         tone=story.tone or "balanced, immersive",
+        scene_block=_scene_block(scene),
         state_block=_state_block(state_doc),
         memory_block=_memory_section(memory_block),
     )
+
+
+def _scene_block(scene: dict | None) -> str:
+    """Where the story is right now, as the server grouped it.
+
+    Groundwork, not direction: the model is told the place it is writing in
+    and nothing more. The grouping is the server's, so a scene change is a
+    fact the player or a later director decided, which keeps the model from
+    wandering rooms on its own and stranding the client's background image.
+    """
+    if not scene:
+        return ""
+    label = scene.get("title") or f"Scene {scene.get('position', 1)}"
+    line = f"Chapter {scene.get('chapter', 1)}, scene {scene.get('position', 1)}: {label}"
+    if scene.get("location"):
+        line += f" — {scene['location']}"
+    return line + "\n"
 
 
 def _memory_section(memory_block: str | None) -> str:
@@ -177,7 +197,7 @@ def _canonical_assistant(t: StoryTurn) -> str:
 def assemble_messages(
     story: Story, turns: list[StoryTurn], current_action: str | None = None,
     repair_from: str | None = None, world=None, character=None, state_doc=None,
-    memory_block: str | None = None,
+    memory_block: str | None = None, scene: dict | None = None,
 ) -> list:
     """System + recent transcript (newest kept when trimming) + current action."""
     from app.ai.types import ChatMessage
@@ -204,7 +224,9 @@ def assemble_messages(
     messages = [
         ChatMessage(
             role="system",
-            content=build_system_prompt(story, world, character, state_doc, memory_block),
+            content=build_system_prompt(
+                story, world, character, state_doc, memory_block, scene
+            ),
         )
     ]
     for user_m, asst_m in reversed(kept):
@@ -269,10 +291,13 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
         )
         seq = len(prev_turns)
         action = user_input if user_input else OPENING_ACTION
+        scene_for_prompt = scenes.prompt_hint(*scenes.active(db, story))
         turn = StoryTurn(story_id=story_id, seq=seq, user_input=action, narrative="", choices=[], raw="")
+        scenes.assign_turn(db, story, turn)
         db.add(turn)
         db.commit()
         turn_id = turn.id
+        where = scenes.progress(db, story_id)
         # Read the state as it stands BEFORE this turn: the model proposes
         # against the world the player is standing in, not against a world
         # half-updated by its own guesses.
@@ -285,11 +310,18 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
             character=character,
             state_doc=state_doc,
             memory_block=memory_block,
+            scene=scene_for_prompt,
         )
 
     await publish(
         "turn.started",
-        {"story_id": story_id, "turn_id": turn_id, "seq": seq, "user_input": action},
+        {
+            "story_id": story_id,
+            "turn_id": turn_id,
+            "seq": seq,
+            "user_input": action,
+            "scene": where,
+        },
     )
 
     async def on_delta(text: str) -> None:
@@ -346,6 +378,7 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
             "dropped_params": dropped,
             "changes": [v.as_dict() for v in verdicts],
             "memory": memory_meta,
+            "scene": where,
         },
     )
     for i, v in enumerate(verdicts):
