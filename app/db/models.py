@@ -318,3 +318,60 @@ class Character(Base):
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+# ---------------------------------------------------------------------------
+# Authoritative story state + audit trail (M2b)
+# ---------------------------------------------------------------------------
+
+
+class StoryState(Base):
+    """The one authoritative state document per story (see app/story/state.py).
+
+    One bounded JSON document rather than a table per concept: the context
+    assembler reads it whole, it is small by construction (caps in the
+    validator), and every write is already journalled in
+    `story_state_changes` — so normalising it later is a migration, not a
+    redesign. `revision` counts applied commits and is what a client sends
+    back if it ever wants optimistic writes.
+    """
+
+    __tablename__ = "story_states"
+
+    story_id: Mapped[int] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), primary_key=True
+    )
+    data: Mapped[Any] = mapped_column(JSON, default=dict)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class StateChange(Base):
+    """Audit trail of every state proposal, accepted or refused.
+
+    Rejections are rows too: "the model asked for +50 gold and the validator
+    refused it (out_of_range)" is precisely what a player comes back to ask
+    about, and it is the only way to tell a lying model from a broken rules
+    engine. `result` records what actually happened (clamped values, roll
+    outcomes), which is not always what was asked for.
+    """
+
+    __tablename__ = "story_state_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    story_id: Mapped[int] = mapped_column(
+        ForeignKey("stories.id", ondelete="CASCADE"), index=True
+    )
+    turn_id: Mapped[int | None] = mapped_column(
+        ForeignKey("story_turns.id", ondelete="SET NULL"), default=None, index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer, default=0)  # order within a turn
+    origin: Mapped[str] = mapped_column(String(12), default="model")  # model|player
+    op: Mapped[str] = mapped_column(String(80))
+    payload: Mapped[Any] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(12), default="rejected")  # committed|rejected
+    reason: Mapped[str | None] = mapped_column(String(300), default=None)
+    result: Mapped[Any] = mapped_column(JSON, default=None)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
