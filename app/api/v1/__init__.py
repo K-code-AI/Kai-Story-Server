@@ -9,6 +9,7 @@ from app.api.v1 import (
     characters,
     events,
     library,
+    media,
     memories,
     runtime,
     scenes,
@@ -35,5 +36,7 @@ api_router.include_router(cards.router)
 api_router.include_router(characters.router)
 api_router.include_router(ai.router)
 api_router.include_router(runtime.router)
+# Any logged-in player: portraits and covers belong to the stories they read.
+api_router.include_router(media.router)
 # Admin-only: the model catalogue describes this machine's filesystem.
 api_router.include_router(library.router)
