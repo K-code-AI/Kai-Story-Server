@@ -23,6 +23,7 @@ from sqlalchemy import select
 from app.core.errors import not_found
 from app.core.ws import publish_event
 from app.db.models import Character, Story, StoryTurn, World, utcnow
+from app.story import memory_service
 from app.story import state as rules
 from app.story.parser import NarrativeStreamParser
 from app.story.state_service import apply_proposals, event_payload, load_doc
@@ -40,7 +41,7 @@ Story: {title}
 {world_block}Premise: {premise}
 Player character: {character}
 Tone: {tone}
-{state_block}
+{state_block}{memory_block}
 Rules:
 - Write in second person ("you"), vivid but tight: 1–3 paragraphs per turn.
 - Maintain continuity with everything that happened before.
@@ -119,7 +120,9 @@ def _world_block(world) -> str:
     return "\n".join(parts) + "\n"
 
 
-def build_system_prompt(story: Story, world=None, character=None, state_doc=None) -> str:
+def build_system_prompt(
+    story: Story, world=None, character=None, state_doc=None, memory_block: str | None = None
+) -> str:
     return SYSTEM_PROMPT.format(
         title=story.title,
         world_block=_world_block(world),
@@ -127,7 +130,19 @@ def build_system_prompt(story: Story, world=None, character=None, state_doc=None
         character=_character_line(character, story),
         tone=story.tone or "balanced, immersive",
         state_block=_state_block(state_doc),
+        memory_block=_memory_section(memory_block),
     )
+
+
+def _memory_section(memory_block: str | None) -> str:
+    """Recalled memories, already ranked and budgeted by the memory layer.
+
+    The block arrives with its own header because what memories *are* is the
+    memory layer's business; the prompt only has to place them.
+    """
+    if not memory_block:
+        return ""
+    return memory_block + "\n"
 
 
 def _state_block(state_doc) -> str:
@@ -162,10 +177,14 @@ def _canonical_assistant(t: StoryTurn) -> str:
 def assemble_messages(
     story: Story, turns: list[StoryTurn], current_action: str | None = None,
     repair_from: str | None = None, world=None, character=None, state_doc=None,
+    memory_block: str | None = None,
 ) -> list:
     """System + recent transcript (newest kept when trimming) + current action."""
     from app.ai.types import ChatMessage
 
+    # Memories are context too. The transcript gives up exactly what they
+    # took, so adding a memory layer cannot silently grow every prompt.
+    budget = max(1_000, CONTEXT_CHAR_BUDGET - len(memory_block or ""))
     kept: list[tuple] = []
     used = 0
     for t in reversed(turns):
@@ -177,7 +196,7 @@ def assemble_messages(
             ChatMessage(role="assistant", content=assistant),
         )
         cost = len(pair[0].content) + len(pair[1].content)
-        if kept and used + cost > CONTEXT_CHAR_BUDGET:
+        if kept and used + cost > budget:
             break
         kept.append(pair)
         used += cost
@@ -185,7 +204,7 @@ def assemble_messages(
     messages = [
         ChatMessage(
             role="system",
-            content=build_system_prompt(story, world, character, state_doc),
+            content=build_system_prompt(story, world, character, state_doc, memory_block),
         )
     ]
     for user_m, asst_m in reversed(kept):
@@ -232,6 +251,11 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
             {"seq": None, "type": type_, "payload": payload, "ts": utcnow().isoformat()}
         )
 
+    # Recall first, and on a session of its own: retrieval may call an
+    # embedder, and no network round-trip belongs inside the transaction that
+    # is about to write this turn.
+    memory_block, memory_meta = await _recall(app, story_id, user_input)
+
     with session_factory() as db:
         story = db.get(Story, story_id)
         if story is None:
@@ -260,6 +284,7 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
             world=world,
             character=character,
             state_doc=state_doc,
+            memory_block=memory_block,
         )
 
     await publish(
@@ -320,11 +345,56 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
             "model": model,
             "dropped_params": dropped,
             "changes": [v.as_dict() for v in verdicts],
+            "memory": memory_meta,
         },
     )
     for i, v in enumerate(verdicts):
         await publish("state.change", event_payload(story_id, turn_id, "model", i, v))
+    _schedule_memory(app, story_id)
     return t
+
+
+async def _recall(app, story_id: int, user_input: str | None) -> tuple[str, dict]:
+    """What memory offers for this turn. Never raises.
+
+    A story with no memories, no embedder, or a broken index has to play
+    exactly like a story from before memory existed, so every failure here is
+    a warning and an empty block.
+    """
+    empty = {"store": 0, "used": 0, "approx_tokens": 0, "index": "none", "embedded": False}
+    try:
+        with app.state.session_factory() as db:
+            last = db.execute(
+                select(StoryTurn.narrative)
+                .where(StoryTurn.story_id == story_id)
+                .order_by(StoryTurn.seq.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            query = "\n".join(x for x in ((user_input or "").strip(), (last or "")[-500:]) if x)
+            if not query:
+                return "", empty
+            block, meta = await memory_service.retrieve(
+                db, story_id, query, gateway=app.state.gateway
+            )
+            return block, meta
+    except Exception as exc:
+        log.warning("memory recall skipped for story %s: %s", story_id, exc)
+        return "", empty
+
+
+# asyncio keeps only weak references to running tasks, and a garbage-collected
+# extraction job looks exactly like a memory system that never writes anything.
+_JOBS: set[asyncio.Task] = set()
+
+
+def _schedule_memory(app, story_id: int) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # no loop: a sync caller, e.g. a script
+        return
+    task = loop.create_task(memory_service.run_after_turn(app, story_id))
+    _JOBS.add(task)
+    task.add_done_callback(_JOBS.discard)
 
 
 async def _generate(gateway, story_id: int, user_id: int | None, messages: list, on_delta):
