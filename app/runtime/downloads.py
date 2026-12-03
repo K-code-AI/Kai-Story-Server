@@ -29,6 +29,9 @@ def hf_url(repo: str, filename: str, revision: str = "main") -> str:
     return f"https://huggingface.co/{repo}/resolve/{revision}/{filename}"
 
 
+CANCELLED = "cancelled"  # the caller distinguishes a stop from a failure
+
+
 def download_file(
     url: str,
     dest: Path,
@@ -80,7 +83,7 @@ def download_file(
             with open(part, mode) as f:
                 for chunk in res.iter_bytes(1024 * 256):
                     if stop_event is not None and stop_event.is_set():
-                        raise DownloadError("cancelled")
+                        raise DownloadError(CANCELLED)
                     f.write(chunk)
                     done += len(chunk)
                     if on_progress and done - last_tick >= 1024 * 1024:

@@ -1,5 +1,6 @@
 <script>
   import { api } from './api.js';
+  import HuggingFace from './HuggingFace.svelte';
 
   let assets = $state([]);
   let report = $state(null);
@@ -302,6 +303,8 @@
     {/each}
   {/if}
 </div>
+
+<HuggingFace onDone={load} />
 
 <style>
   h2 { font-size: 1.2rem; }

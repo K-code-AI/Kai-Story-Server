@@ -66,6 +66,13 @@ CAVEATS_BY_FORMAT: dict[str, str] = {
 
 # GGUF `general.file_type` ids we can name. Unknown ids come back as `type17`
 # rather than being mapped onto the nearest-looking quant.
+# Extensions worth opening at all. Kept here rather than in the scanner so the
+# Hugging Face file list can mark the same set and the two never disagree about
+# what counts as weights.
+MODEL_SUFFIXES: frozenset[str] = frozenset(
+    {".gguf", ".safetensors", ".ckpt", ".pt", ".pth", ".bin"}
+)
+
 GGUF_FILE_TYPES: dict[int, str] = {
     0: "none",
     1: "f32",

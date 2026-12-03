@@ -89,5 +89,13 @@ export const api = {
       method: 'DELETE'
     }),
 
+  // hugging face
+  hfSearch: (params = {}) => req(`/api/v1/library/hf/search${qs(params)}`),
+  hfFiles: (repo, revision) => req(`/api/v1/library/hf/files${qs({ repo, revision })}`),
+  fetchModel: (repo, file, root, path) =>
+    req('/api/v1/library/fetch', { method: 'POST', body: { repo, file, root, path } }),
+  fetchJobs: () => req('/api/v1/library/jobs'),
+  cancelFetch: (id) => req(`/api/v1/library/jobs/${id}`, { method: 'DELETE' }),
+
   events: (afterSeq) => req(`/api/v1/events?after_seq=${afterSeq}`)
 };

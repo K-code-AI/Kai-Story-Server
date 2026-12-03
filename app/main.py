@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
+import httpx
 
 import app as app_pkg
 from app.api.v1 import api_router
@@ -23,6 +24,7 @@ from app.core.secrets import SecretStore
 from app.core.ws import EventBus
 from app.db.engine import make_engine, make_session_factory
 from app.db.models import Setting
+from app.library.fetch import FetchJobs
 from app.storage.roots import StorageRoots
 
 log = logging.getLogger("kai")
@@ -63,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         yield
         application.state.llamacpp.shutdown_all()
+        application.state.hf_client.close()
 
     application = FastAPI(
         title="Kai-Story Server",
@@ -89,6 +92,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.storage_roots.ensure_dirs()
     bus = EventBus()
     application.state.event_bus = bus
+    # One outbound client for Hugging Face, so the connection is reused across
+    # a page's search + file listing, and so a test can swap it wholesale
+    # instead of monkeypatching the network at whatever depth we happen to call.
+    application.state.hf_client = httpx.Client(follow_redirects=True, timeout=30.0)
+    application.state.fetch_jobs = FetchJobs(application.state)
 
     if settings.run_migrations:
         run_migrations(engine)

@@ -29,9 +29,7 @@ from app.db.models import ModelAsset, ModelFile
 from app.library import formats
 from app.storage.roots import ROOT_NAMES, StorageError, StorageRoots
 
-SCAN_SUFFIXES: frozenset[str] = frozenset(
-    {".gguf", ".safetensors", ".ckpt", ".pt", ".pth", ".bin"}
-)
+SCAN_SUFFIXES: frozenset[str] = formats.MODEL_SUFFIXES
 _CHUNK = 1 << 20
 
 
@@ -184,6 +182,7 @@ def place(
     rel_path: str,
     *,
     source_repo: str | None = None,
+    origin: str = "import",
 ) -> tuple[ModelFile, str]:
     """Put known content somewhere else, by linking it rather than copying it.
 
@@ -208,7 +207,7 @@ def place(
     except OSError:
         shutil.copy2(source_path, dest)
         method = "copy"
-    register_path(db, roots, dest, origin="import", source_repo=source_repo)
+    register_path(db, roots, dest, origin=origin, source_repo=source_repo)
     row = db.scalar(select(ModelFile).where(ModelFile.ref == f"{root}:{rel_path}"))
     if row is None:  # only a bug or a concurrent delete gets here
         raise conflict("place_failed", f"{root}:{rel_path} was written but not catalogued")

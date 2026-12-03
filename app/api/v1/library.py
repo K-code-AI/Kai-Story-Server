@@ -15,13 +15,41 @@ from pydantic import BaseModel, Field
 from starlette.requests import Request
 
 from app.auth.deps import AdminUser, Db
-from app.library import catalogue, formats
+from app.core.errors import ApiError
+from app.library import catalogue, formats, huggingface
 
 router = APIRouter(prefix="/library", tags=["library"])
+
+# What an upstream "no" looks like to the browser. A gated repo is not our
+# failure and not the admin's either, so it gets its own status instead of a
+# generic 500 that reads like a bug.
+_HF_STATUS = {
+    "hf_not_found": 404,
+    "hf_file_not_found": 404,
+    "hf_gated": 403,
+    "hf_unavailable": 502,
+    "hf_error": 502,
+    "hf_bad_response": 502,
+}
+
+
+def _hf(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except huggingface.HfError as exc:
+        raise ApiError(exc.code, exc.message, _HF_STATUS.get(exc.code, 502)) from exc
 
 
 class ScanIn(BaseModel):
     root: str = Field(default="models", pattern="^(data|models|comfyui)$")
+
+
+class FetchIn(BaseModel):
+    repo: str = Field(min_length=3, max_length=200)
+    file: str = Field(min_length=1, max_length=400)
+    revision: str = Field(default="main", max_length=120)
+    root: str = Field(default="models", pattern="^(data|models|comfyui)$")
+    path: str | None = Field(default=None, max_length=400)
 
 
 class PlaceIn(BaseModel):
@@ -106,3 +134,58 @@ def delete_asset(
     roots = request.app.state.storage_roots
     asset = catalogue.get_asset(db, asset_id)
     return catalogue.remove(db, roots, asset, delete_files=delete_files)
+
+
+@router.get("/hf/search")
+def hf_search(
+    request: Request, admin: AdminUser, q: str = "", limit: int = 25, gguf_only: bool = True
+) -> dict:
+    """Hugging Face search, in the shape an admin compares: size, popularity, gate.
+
+    GGUF-only by default. This server runs models through llama.cpp, so the
+    useful first answer is the quantised ones; the toggle is there for the
+    person looking for a LoRA or a VAE.
+    """
+    return {
+        "query": q,
+        "results": _hf(
+            huggingface.search, request.app.state.hf_client, q, limit=limit, gguf_only=gguf_only
+        ),
+    }
+
+
+@router.get("/hf/files")
+def hf_files(request: Request, admin: AdminUser, repo: str, revision: str = "main") -> dict:
+    """What one repo holds, with the size and sha256 to pre-flight a download."""
+    return _hf(huggingface.file_list, request.app.state.hf_client, repo, revision)
+
+
+@router.post("/fetch", status_code=202)
+def fetch_file(request: Request, admin: AdminUser, body: FetchIn) -> dict:
+    """Bring one file into a root. Progress arrives as `job.progress` events.
+
+    Free space and "we already have these bytes somewhere" are answered here,
+    before the 202, because both are knowable without downloading anything and
+    neither is worth discovering ten minutes into a transfer.
+    """
+    job = _hf(
+        request.app.state.fetch_jobs.start,
+        repo=body.repo,
+        file=body.file,
+        revision=body.revision,
+        root=body.root,
+        path=body.path,
+    )
+    return {"job": job.as_dict()}
+
+
+@router.get("/jobs")
+def fetch_jobs(request: Request, admin: AdminUser) -> dict:
+    """Recent downloads, running first-hand from this process only."""
+    return {"jobs": request.app.state.fetch_jobs.list()}
+
+
+@router.delete("/jobs/{job_id:path}")
+def cancel_fetch_job(request: Request, admin: AdminUser, job_id: str) -> dict:
+    """Stop a download. The partial file stays, so asking again resumes it."""
+    return {"job": request.app.state.fetch_jobs.cancel(job_id).as_dict()}
