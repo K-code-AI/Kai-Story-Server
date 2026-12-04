@@ -250,7 +250,13 @@ def _store(state: Any, job_id: str, picture: dict[str, Any], data: bytes) -> str
     suffix = Path(str(picture.get("filename") or "")).suffix.lower()
     if suffix not in _ACCEPTED_SUFFIXES:
         suffix = ".png"
-    rel = f"media/generated/{time.strftime('%Y%m%d', time.gmtime())}/{job_id}{suffix}"
+    # The name is unique to this finished render, not to the slot it was drawn
+    # for. A second drawing of one scene writes a new file and the row is
+    # repointed at it, so the picture somebody is looking at never changes
+    # underneath them and the one before it stays readable for anyone still
+    # holding its ref — a cache, an open tab, the previous scene's history.
+    unique = f"{job_id}-{uuid.uuid4().hex[:8]}"
+    rel = f"media/generated/{time.strftime('%Y%m%d', time.gmtime())}/{unique}{suffix}"
     dest = state.storage_roots.resolve(f"data:{rel}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)

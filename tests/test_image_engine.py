@@ -886,3 +886,33 @@ def test_a_scene_named_under_the_wrong_chapter_is_refused(admin, comfy):
     assert res.json()["error"]["code"] == "bad_subject"
     assert "not chapter" in res.json()["error"]["message"]
     assert comfy.submitted == []
+
+
+def test_a_second_drawing_of_one_scene_is_a_new_file_not_a_rewrite(admin, comfy):
+    """A ref is a promise about bytes. Re-drawing must not change the picture
+    somebody is already looking at, nor throw away the one before it."""
+    story_id = _story(admin, "Twice")
+    scene_id = admin.post(
+        f"/api/v1/stories/{story_id}/scenes", headers=h(admin), json={"title": "The deck"}
+    ).json()["scene"]["id"]
+    subject = {"slot": "scene", "story_id": story_id, "scene_id": scene_id}
+
+    first = wait_job(admin, _job_id(generate(admin, prompt="the deck at dawn", subject=subject)))
+    again = wait_job(admin, _job_id(generate(admin, prompt="the deck at dusk", subject=subject)))
+
+    assert first["media_ref"] and again["media_ref"]
+    assert first["media_ref"] != again["media_ref"]
+
+    outline = admin.get(f"/api/v1/stories/{story_id}/outline", headers=h(admin)).json()
+    drawn = [
+        scene["background_ref"]
+        for chapter in outline["chapters"]
+        for scene in chapter["scenes"]
+        if scene["id"] == scene_id
+    ]
+    assert drawn == [again["media_ref"]]
+
+    for ref in (first["media_ref"], again["media_ref"]):
+        got = admin.get("/api/v1/media", headers=h(admin), params={"ref": ref})
+        assert got.status_code == 200, (ref, got.text)
+        assert got.headers["content-type"].startswith("image/")
