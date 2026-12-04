@@ -101,8 +101,10 @@ def test_a_new_story_already_has_a_chapter_to_resume_into(bootstrapped_client):
         "chapter": 1,
         "chapter_title": "Chapter 1",
         "scene": 1,
+        "scene_id": data["chapters"][0]["scenes"][0]["id"],
         "scene_title": None,
         "scene_location": None,
+        "scene_background_ref": None,
         "turns": 1,
     }
 
@@ -152,8 +154,10 @@ def test_opening_a_scene_ends_the_one_before_it(bootstrapped_client):
         "chapter": 1,
         "chapter_title": "Chapter 1",
         "scene": 2,
+        "scene_id": opened["id"],
         "scene_title": "The quay",
         "scene_location": "Dockside",
+        "scene_background_ref": None,
         "turns": 1,
     }
 
@@ -346,17 +350,48 @@ def test_the_shelf_says_where_each_story_stands(bootstrapped_client):
         play(c, busy)
 
     items = {s["title"]: s for s in c.get("/api/v1/stories", headers=h(c)).json()["items"]}
-    assert items["Quiet"]["progress"] == {
+    quiet = items["Quiet"]["progress"]
+    assert {k: v for k, v in quiet.items() if not k.endswith("_id")} == {
         "chapter": 1,
         "chapter_title": "Chapter 1",
         "scene": 1,
         "scene_title": None,
         "scene_location": None,
+        "scene_background_ref": None,
         "turns": 1,
     }
+    # A shelf tile draws no art, but it names the same row the play screen would
+    # ask art for, so the two reads cannot disagree about where a story stands.
+    assert quiet["scene_id"]
     assert items["Busy"]["progress"]["scene"] == 2
     assert items["Busy"]["progress"]["scene_title"] == "The quay"
     assert items["Busy"]["progress"]["turns"] == 2
     assert c.get(f"/api/v1/stories/{busy}", headers=h(c)).json()["story"]["progress"] == (
         items["Busy"]["progress"]
     )
+
+
+def test_progress_names_the_scene_the_play_screen_is_standing_in(bootstrapped_client):
+    """Art is asked for one scene at a time, so `progress` names the row and
+    says whether a picture already hangs there — a position cannot be PUT on."""
+    c = bootstrapped_client
+    with scripted(c, reply()):
+        sid = new_story(c)
+    seen = c.get(f"/api/v1/stories/{sid}", headers=h(c)).json()["story"]["progress"]
+    assert seen["scene_id"] == outline(c, sid)["chapters"][0]["scenes"][0]["id"]
+    assert seen["scene_background_ref"] is None
+
+    patched = c.patch(
+        f"/api/v1/stories/{sid}/scenes/{seen['scene_id']}",
+        headers=h(c),
+        json={"background_ref": "data:media/generated/2026-12-04/scene-7.png"},
+    )
+    assert patched.status_code == 200, patched.text
+    seen = c.get(f"/api/v1/stories/{sid}", headers=h(c)).json()["story"]["progress"]
+    assert seen["scene_background_ref"] == "data:media/generated/2026-12-04/scene-7.png"
+
+    closed = c.post(f"/api/v1/stories/{sid}/scenes/current/close", headers=h(c))
+    assert closed.status_code == 200, closed.text
+    seen = c.get(f"/api/v1/stories/{sid}", headers=h(c)).json()["story"]["progress"]
+    assert seen["scene_id"] is None
+    assert seen["scene_background_ref"] is None

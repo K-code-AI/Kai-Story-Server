@@ -218,7 +218,12 @@ def progress(db: Session, story_id: int) -> dict[str, Any]:
     """Where the story stands, for a resume-first launch.
 
     Numbers are 1-based positions, not ids: the client says "Chapter 2", and
-    an internal id would be a detail the player has to translate.
+    an internal id would be a detail the player has to translate. The open
+    scene is the one exception, because the play screen has to name the row it
+    is asking art for and a position cannot be PUT on. `scene_background_ref`
+    rides along for the same reason: the screen that draws the picture is the
+    screen that shows it, and pulling the whole outline to find out whether
+    this scene already has one would be a second read for two fields.
     """
     chapter = current_chapter(db, story_id)
     scene = current_scene(db, story_id)
@@ -227,8 +232,10 @@ def progress(db: Session, story_id: int) -> dict[str, Any]:
         "chapter": chapter.position if chapter else 0,
         "chapter_title": chapter.title if chapter else None,
         "scene": scene.position if scene else 0,
+        "scene_id": scene.id if scene else None,
         "scene_title": scene.title if scene else None,
         "scene_location": scene.location if scene else None,
+        "scene_background_ref": scene.background_ref if scene else None,
         "turns": turns,
     }
 
@@ -250,9 +257,11 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
     rows = db.execute(
         select(
             Scene.story_id,
+            Scene.id,
             Scene.position,
             Scene.title,
             Scene.location,
+            Scene.background_ref,
             Scene.status,
             Chapter.position,
             Chapter.title,
@@ -271,7 +280,17 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
 
     highest: dict[int, tuple[int, str]] = {}
     opened: dict[int, tuple[int, str, dict[str, Any]]] = {}
-    for story_id, position, title, location, status, chapter_pos, chapter_title in rows:
+    for (
+        story_id,
+        scene_row_id,
+        position,
+        title,
+        location,
+        background_ref,
+        status,
+        chapter_pos,
+        chapter_title,
+    ) in rows:
         if chapter_pos >= highest.get(story_id, (0, ""))[0]:
             highest[story_id] = (chapter_pos, chapter_title)
         if status == "open":
@@ -281,8 +300,10 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
                 chapter_title,
                 {
                     "scene": position,
+                    "scene_id": scene_row_id,
                     "scene_title": title,
                     "scene_location": location,
+                    "scene_background_ref": background_ref,
                 },
             )
 
@@ -293,8 +314,10 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
             "chapter": chapter_pos,
             "chapter_title": chapter_title,
             "scene": 0,
+            "scene_id": None,
             "scene_title": None,
             "scene_location": None,
+            "scene_background_ref": None,
             "turns": turn_counts.get(story_id, 0),
         }
         if story_id in opened:
