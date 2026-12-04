@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.jobs import JobRegistry
+from app.images.attach import attach
 from app.images.workflows import ArtRequest, build
 from app.runtime.comfyui import ComfyEngine, ComfyError, Progress, outputs_of
 
@@ -50,6 +51,7 @@ class ImageJob:
     progress: dict[str, Any] = field(default_factory=dict)
     prompt_id: str | None = None
     media_ref: str | None = None
+    attached: str | None = None  # where the picture was filed, in a person's words
     error: str | None = None
     error_code: str | None = None
     started_at: float = field(default_factory=time.time)
@@ -72,6 +74,7 @@ class ImageJob:
             "progress": self.progress,
             "prompt_id": self.prompt_id,
             "media_ref": self.media_ref,
+            "attached": self.attached,
             "error": self.error,
             "error_code": self.error_code,
             "started_at": self.started_at,
@@ -183,6 +186,10 @@ class ImageJobs:
         picture = pictures[-1]
         data = client.fetch(picture)
         job.media_ref = _store(self._state, job.id, picture, data)
+        try:
+            job.attached = attach(self._state, job)
+        except Exception:  # noqa: BLE001 — a picture that could not be filed is still a picture
+            job.attached = None
         job.status = "complete"
 
 

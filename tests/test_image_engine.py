@@ -23,6 +23,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.images import jobs as image_jobs
 from app.io_adapters import png
 from app.runtime.comfyui import ComfyClient
 
@@ -348,8 +349,10 @@ def test_the_graph_sent_to_the_engine_is_the_one_kai_built(admin, comfy):
 
 
 def test_the_same_slot_twice_is_one_render(admin, comfy):
-    first = generate(admin, prompt="a harbour in fog", subject={"slot": "cover"})
-    second = generate(admin, prompt="a harbour in fog", subject={"slot": "cover"})
+    story_id = _story(admin, "Harbour")
+    subject = {"slot": "cover", "story_id": story_id}
+    first = generate(admin, prompt="a harbour in fog", subject=subject)
+    second = generate(admin, prompt="a harbour in fog", subject=subject)
     assert first.json()["job"]["id"] == second.json()["job"]["id"]
     wait_job(admin, first.json()["job"]["id"])
     assert len(comfy.submitted) == 1, "a double click is not two renders"
@@ -653,3 +656,233 @@ def test_a_graph_of_two_hundred_nodes_is_not_a_picture(admin, comfy):
     res = admin.post("/api/v1/images/workflow/validate", headers=h(admin), json={"workflow": huge})
     assert res.status_code == 400
     assert res.json()["error"]["code"] == "comfy_bad_workflow"
+
+
+# -- where a finished picture goes -------------------------------------------
+
+
+def _story(c, title="The Quiet Pier"):
+    res = c.post("/api/v1/stories", headers=h(c), json={"title": title, "premise": "fog"})
+    assert res.status_code == 201, res.text
+    return res.json()["story"]["id"]
+
+
+def _job_id(res):
+    assert res.status_code == 202, res.text
+    return res.json()["job"]["id"]
+
+
+def test_a_cover_lands_on_the_story_that_asked_for_it(admin, comfy):
+    story_id = _story(admin)
+    job = wait_job(
+        admin,
+        _job_id(generate(admin, prompt="a pier in fog", subject={"slot": "cover", "story_id": story_id})),
+    )
+    assert job["media_ref"], job["error"]
+    assert "cover" in job["attached"]
+    story = admin.get(f"/api/v1/stories/{story_id}", headers=h(admin)).json()["story"]
+    assert story["cover_image"] == job["media_ref"]
+    events = admin.get("/api/v1/events?after_seq=0", headers=h(admin)).json()["items"]
+    attach = [e for e in events if e["type"] == "art.attach"]
+    assert attach and attach[-1]["payload"]["story_id"] == story_id
+
+
+def test_a_scene_picture_lands_on_the_scene_it_was_drawn_for(admin, comfy):
+    story_id = _story(admin, "Pipes")
+    opened = admin.post(
+        f"/api/v1/stories/{story_id}/scenes",
+        headers=h(admin),
+        json={"title": "Boiler room", "location": "under the pier"},
+    )
+    assert opened.status_code == 201, opened.text
+    scene_id = opened.json()["scene"]["id"]
+    job = wait_job(
+        admin,
+        _job_id(
+            generate(
+                admin,
+                prompt="pipes and steam",
+                subject={"slot": "scene", "story_id": story_id, "scene_id": scene_id},
+            )
+        ),
+    )
+    assert job["media_ref"], job["error"]
+    outline = admin.get(f"/api/v1/stories/{story_id}/outline", headers=h(admin)).json()
+    filled = [
+        scene["background_ref"]
+        for chapter in outline["chapters"]
+        for scene in chapter["scenes"]
+        if scene["id"] == scene_id
+    ]
+    assert filled == [job["media_ref"]]
+
+
+def test_a_portrait_lands_on_the_character_it_was_drawn_for(admin, comfy):
+    made = admin.post("/api/v1/characters", headers=h(admin), json={"name": "Mira"})
+    assert made.status_code == 201, made.text
+    character_id = made.json()["id"]
+    job = wait_job(
+        admin,
+        _job_id(
+            generate(
+                admin,
+                prompt="a woman in the rain",
+                shape="portrait",
+                subject={"slot": "portrait", "character_id": character_id},
+            )
+        ),
+    )
+    assert job["media_ref"], job["error"]
+    assert "Mira" in job["attached"]
+    seen = admin.get(f"/api/v1/characters/{character_id}", headers=h(admin)).json()
+    assert seen["portrait_ref"] == job["media_ref"]
+
+
+def test_a_free_form_ask_files_nowhere_and_stays_in_the_job(admin, comfy):
+    job = wait_job(admin, _job_id(generate(admin, prompt="an abandoned lighthouse")))
+    assert job["media_ref"]
+    assert job["attached"] is None
+
+
+def test_a_row_that_vanished_mid_render_still_leaves_a_picture(admin, comfy):
+    made = admin.post("/api/v1/characters", headers=h(admin), json={"name": "Nils"})
+    character_id = made.json()["id"]
+    comfy.running_polls = 10_000  # the render outlives the character it was for
+    job_id = _job_id(
+        generate(admin, prompt="a man at the window", subject={"slot": "portrait", "character_id": character_id})
+    )
+    assert admin.delete(f"/api/v1/characters/{character_id}", headers=h(admin)).status_code in (200, 204)
+    comfy.running_polls = comfy.polls  # let the in-flight render finish now the row is gone
+    job = wait_job(admin, job_id, timeout=10.0)
+    assert job["status"] == "complete", job
+    assert job["media_ref"]
+    assert job["attached"] is None
+
+
+def test_a_scene_must_be_inside_the_story_it_claims(admin, comfy):
+    mine = _story(admin, "Mine")
+    theirs = _story(admin, "Theirs")
+    scene = admin.post(
+        f"/api/v1/stories/{theirs}/scenes", headers=h(admin), json={"title": "Elsewhere"}
+    ).json()["scene"]["id"]
+    res = generate(admin, prompt="a door", subject={"slot": "scene", "story_id": mine, "scene_id": scene})
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "bad_subject"
+    assert "not in story" in res.json()["error"]["message"]
+    res = generate(admin, prompt="a door", subject={"slot": "scene", "scene_id": scene})
+    assert res.status_code == 400
+    assert "story_id" in res.json()["error"]["message"]
+    assert comfy.submitted == []
+
+
+def test_a_picture_that_cannot_be_filed_is_still_a_picture(admin, comfy, monkeypatch):
+    story_id = _story(admin)
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("the row is locked by something else")
+
+    monkeypatch.setattr(image_jobs, "attach", refuse)
+    job = wait_job(
+        admin,
+        _job_id(generate(admin, prompt="a pier", subject={"slot": "cover", "story_id": story_id})),
+    )
+    assert job["status"] == "complete", job
+    assert job["media_ref"]
+    assert job["attached"] is None
+
+
+def test_a_scene_can_hold_its_own_cast_portrait(admin, comfy):
+    story_id = _story(admin, "Guest star")
+    scene_id = admin.post(
+        f"/api/v1/stories/{story_id}/scenes", headers=h(admin), json={"title": "The ferry"}
+    ).json()["scene"]["id"]
+    job = wait_job(
+        admin,
+        _job_id(
+            generate(
+                admin,
+                prompt="a stranger with a ticket",
+                shape="portrait",
+                subject={"slot": "portrait", "story_id": story_id, "scene_id": scene_id},
+            )
+        ),
+    )
+    assert job["media_ref"], job["error"]
+    outline = admin.get(f"/api/v1/stories/{story_id}/outline", headers=h(admin)).json()
+    drawn = [
+        scene["portrait_ref"]
+        for chapter in outline["chapters"]
+        for scene in chapter["scenes"]
+        if scene["id"] == scene_id
+    ]
+    assert drawn == [job["media_ref"]]
+
+
+def test_a_slot_with_no_row_to_land_on_is_refused_before_the_gpu_is_busy(admin, comfy):
+    """A picture filed nowhere is a picture nobody finds, so the ask is refused."""
+    res = generate(admin, prompt="a pier", subject={"slot": "cover"})
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "bad_subject"
+    assert "story_id" in res.json()["error"]["message"]
+
+    story_id = _story(admin, "Nowhere")
+    res = generate(admin, prompt="a room", subject={"slot": "scene", "story_id": story_id})
+    assert res.status_code == 400
+    assert "scene_id" in res.json()["error"]["message"]
+
+    res = generate(admin, prompt="a face", subject={"slot": "portrait", "story_id": story_id})
+    assert res.status_code == 400
+    assert "character_id or a scene_id" in res.json()["error"]["message"]
+
+    assert comfy.submitted == []
+
+
+def test_a_chapter_holds_no_picture_of_its_own_but_names_the_scene_that_does(admin, comfy):
+    story_id = _story(admin, "Two rooms")
+    opened = admin.post(
+        f"/api/v1/stories/{story_id}/scenes", headers=h(admin), json={"title": "Room one"}
+    )
+    scene = opened.json()["scene"]
+    res = generate(
+        admin,
+        prompt="a hallway",
+        subject={"slot": "scene", "story_id": story_id, "chapter_id": scene["chapter_id"]},
+    )
+    assert res.status_code == 400
+    assert "scene_id" in res.json()["error"]["message"]
+
+    job = wait_job(
+        admin,
+        _job_id(
+            generate(
+                admin,
+                prompt="a hallway",
+                subject={
+                    "slot": "scene",
+                    "story_id": story_id,
+                    "chapter_id": scene["chapter_id"],
+                    "scene_id": scene["id"],
+                },
+            )
+        ),
+    )
+    assert job["media_ref"], job["error"]
+
+
+def test_a_scene_named_under_the_wrong_chapter_is_refused(admin, comfy):
+    story_id = _story(admin, "Misfiled")
+    scene = admin.post(
+        f"/api/v1/stories/{story_id}/scenes", headers=h(admin), json={"title": "One"}
+    ).json()["scene"]
+    later = admin.post(
+        f"/api/v1/stories/{story_id}/chapters", headers=h(admin), json={"title": "Two"}
+    ).json()["chapter"]
+    res = generate(
+        admin,
+        prompt="a door",
+        subject={"slot": "scene", "story_id": story_id, "chapter_id": later["id"], "scene_id": scene["id"]},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "bad_subject"
+    assert "not chapter" in res.json()["error"]["message"]
+    assert comfy.submitted == []

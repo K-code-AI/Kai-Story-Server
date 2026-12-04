@@ -29,6 +29,7 @@ from app.api.v1.characters import _get_visible_character
 from app.api.v1.stories import _get_visible_story
 from app.auth.deps import AdminUser, CurrentUser, Db
 from app.core.errors import ApiError, not_found
+from app.db.models import Chapter, Scene
 from app.images.workflows import (
     SHAPE_PRESETS,
     STYLE_PRESETS,
@@ -40,6 +41,11 @@ router = APIRouter(prefix="/images", tags=["images"])
 
 _SLOTS = ("free", "cover", "scene", "portrait")
 _SUBJECT_KEYS = {"slot", "story_id", "chapter_id", "scene_id", "character_id"}
+# A slot is a promise about where the picture will be waiting afterwards, so a
+# slot with no row to write itself onto is refused before the GPU is busy
+# rather than left as a picture nobody can find. A chapter has no slot of its
+# own: its picture is the picture of one of its scenes.
+_SLOT_NEEDS = {"cover": ("story_id",), "scene": ("scene_id",)}
 
 
 class EngineIn(BaseModel):
@@ -171,10 +177,12 @@ def cancel_job(job_id: str, user: CurrentUser, request: Request) -> dict:
 def _subject(raw: dict[str, Any] | None, db: Db, user: Any) -> dict[str, Any]:
     """Whose picture this is for, checked rather than trusted.
 
-    A subject is only a label today — nothing writes the resulting ref onto a
-    scene or a story until the art pipeline lands — but it is a label that ends
-    up in the job id and on a screen, so a job claiming to be "the cover of
-    story 3" is a job that has to be able to see story 3.
+    The subject is where a finished render lands — a story's cover, a scene's
+    background, a character's portrait — so this is the one place permission is
+    asked: a job claiming to be "the cover of story 3" has to be able to see
+    story 3, and any chapter or scene it names has to sit inside that story.
+    Filing happens later on a worker thread with no user attached, so it can
+    only be trusted because it was checked here, once, before anything was spent.
     """
     if not raw:
         return {}
@@ -193,6 +201,7 @@ def _subject(raw: dict[str, Any] | None, db: Db, user: Any) -> dict[str, Any]:
             400,
         )
     out: dict[str, Any] = {"slot": slot}
+    rows: dict[str, Any] = {}
     story_id = _ident(raw, "story_id")
     if story_id is not None:
         out["story_id"] = _get_visible_story(db, user, story_id).id
@@ -201,8 +210,45 @@ def _subject(raw: dict[str, Any] | None, db: Db, user: Any) -> dict[str, Any]:
         out["character_id"] = _get_visible_character(db, user, character_id).id
     for key in ("chapter_id", "scene_id"):
         value = _ident(raw, key)
-        if value is not None:
-            out[key] = value
+        if value is None:
+            continue
+        if story_id is None:
+            raise ApiError(
+                "bad_subject",
+                f"'{key}' needs a story_id with it — Kai files a scene picture under the "
+                "story that owns it.",
+                400,
+            )
+        row = db.get(Chapter if key == "chapter_id" else Scene, value)
+        if row is None or row.story_id != out["story_id"]:
+            label = "Chapter" if key == "chapter_id" else "Scene"
+            raise ApiError(
+                "bad_subject",
+                f"{label} {value} is not in story {out['story_id']}, so a picture cannot "
+                "be filed under it.",
+                400,
+            )
+        out[key] = value
+        rows[key] = row
+    scene_row = rows.get("scene_id")
+    chapter_row = rows.get("chapter_id")
+    if scene_row is not None and chapter_row is not None and scene_row.chapter_id != chapter_row.id:
+        raise ApiError(
+            "bad_subject",
+            f"Scene {scene_row.id} sits in chapter {scene_row.chapter_id}, not chapter "
+            f"{chapter_row.id}, so the picture would be filed somewhere you did not ask.",
+            400,
+        )
+    absent = [key for key in _SLOT_NEEDS.get(slot, ()) if key not in out]
+    if slot == "portrait" and "character_id" not in out and "scene_id" not in out:
+        absent = ["a character_id or a scene_id"]
+    if absent:
+        raise ApiError(
+            "bad_subject",
+            f"A {slot} picture needs {' and '.join(absent)} — Kai has nowhere else to put it. "
+            "Ask for no slot at all when you just want a picture.",
+            400,
+        )
     return out
 
 
