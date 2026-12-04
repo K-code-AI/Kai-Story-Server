@@ -9,9 +9,10 @@
   import Library from './Library.svelte';
   import Storage from './Storage.svelte';
   import Images from './Images.svelte';
+  import Gpu from './Gpu.svelte';
 
   let view = 'boot'; // boot | login | app
-  let page = 'setup'; // setup | ai | images | library | storage | users
+  let page = 'setup'; // setup | ai | gpu | images | library | storage | users
   let user = null;
   let setupComplete = true;
 
@@ -57,6 +58,7 @@
       <button class:active={page === 'setup'} on:click={() => (page = 'setup')}>Setup</button>
       <button class:active={page === 'ai'} on:click={() => (page = 'ai')}>AI</button>
       <button class:active={page === 'images'} on:click={() => (page = 'images')}>Images</button>
+      <button class:active={page === 'gpu'} on:click={() => (page = 'gpu')}>GPU</button>
       <button class:active={page === 'library'} on:click={() => (page = 'library')}>Models</button>
       <button class:active={page === 'storage'} on:click={() => (page = 'storage')}>Storage</button>
       <button class:active={page === 'users'} on:click={() => (page = 'users')}>Users</button>
@@ -71,6 +73,8 @@
       <Ai />
     {:else if page === 'images'}
       <Images />
+    {:else if page === 'gpu'}
+      <Gpu />
     {:else if page === 'library'}
       <Library />
     {:else if page === 'storage'}

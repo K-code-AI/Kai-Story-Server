@@ -170,6 +170,19 @@ class ImageJobs:
     # -- working ------------------------------------------------------------
 
     def _run(self, job: ImageJob, workflow: dict[str, Any], timeout: float) -> None:
+        # The card is not ours yet. Under every policy a render waits for the
+        # turn in front of it; under two of them the story model also comes off
+        # the card for the duration. `app/runtime/gpu.py` decides all of that —
+        # this only supplies the sentence the job shows while it waits, because
+        # a job that is queued and silent looks exactly like a job that hung.
+        gpu = getattr(self._state, "gpu", None)
+        if gpu is None:
+            self._render(job, workflow, timeout)
+            return
+        with gpu.acquire("a picture", on_wait=lambda why: _queued(self._registry, job, why), stop=job.cancel):
+            self._render(job, workflow, timeout)
+
+    def _render(self, job: ImageJob, workflow: dict[str, Any], timeout: float) -> None:
         client = self._engine.client()
         job.prompt_id = client.submit(workflow)
         self._registry.publish(job)
@@ -207,6 +220,18 @@ def slot_job_id(subject: dict[str, Any] | None) -> str:
         *[f"{key}:{subject[key]}" for key in ("story_id", "chapter_id", "scene_id", "character_id") if subject.get(key) is not None],
     ]
     return "-".join(parts)
+
+
+def _queued(registry: JobRegistry, job: ImageJob, why: str) -> None:
+    """Say on the job what the GPU is doing instead of drawing.
+
+    The sentence comes from the scheduler, not from a guess here: "a turn is
+    being written" is true in a way that "queued" is not, and it is the answer
+    to the question a player is actually asking — is anything broken, or is Kai
+    still finishing my sentence?
+    """
+    job.progress = {"state": "queued", "stage": f"waiting — {why}", "percent": None}
+    registry.publish(job)
 
 
 def _reporter(registry: JobRegistry, job: ImageJob):

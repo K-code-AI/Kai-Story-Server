@@ -43,6 +43,8 @@ export const api = {
   disableUser: (id) => req(`/api/v1/users/${id}`, { method: 'DELETE' }),
   setupStatus: () => req('/api/v1/setup/status'),
   preflight: () => req('/api/v1/system/preflight', { method: 'POST' }),
+  gpu: () => req('/api/v1/system/gpu'),
+  setGpuPolicy: (policy) => req('/api/v1/system/gpu', { method: 'PUT', body: { policy } }),
   storage: () => req('/api/v1/system/storage'),
   setStorage: (roots) => req('/api/v1/system/storage', { method: 'PUT', body: roots }),
 

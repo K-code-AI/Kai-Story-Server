@@ -151,6 +151,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.comfy = comfy
     application.state.image_jobs = ImageJobs(application.state, comfy)
 
+    # The one place that decides who may hold the GPU (§2a). Built after both
+    # appetites exist — the story and the pictures — and it remembers the last
+    # policy an admin chose. It owns no thread of its own: it is a gate that the
+    # story and the render each pass through, so a Server with no engine and no
+    # llama.cpp still boots and still tells the truth about what it found.
+    from app.runtime.gpu import GpuScheduler
+
+    gpu = GpuScheduler(application.state)
+    with application.state.session_factory() as db:
+        gpu.load(db)
+    application.state.gpu = gpu
+
     # The managed install behind wizard step 5 (§2c). Nothing here downloads on
     # its own: the pin, the venv and the low-VRAM flags are decided in
     # app/runtime/comfyinstall.py, and a person presses the button.

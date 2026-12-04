@@ -43,3 +43,38 @@ def _server_paths(client) -> set[str]:
 def test_every_path_the_admin_page_calls_exists(client):
     missing = sorted(_client_paths() - _server_paths(client))
     assert not missing, f"admin/src/api.js calls routes the server does not have: {missing}"
+
+
+# -- the GPU panel reads a payload, not a guess ------------------------------
+
+GPU_VIEW = Path(__file__).resolve().parents[1] / "admin" / "src" / "Gpu.svelte"
+
+# `snap?.vram?.used_mib` is one path; `snap.llm.state` is another.
+_CHAIN = re.compile(r"snap((?:\?\.[A-Za-z_]+|\.[A-Za-z_]+)+)")
+
+
+def _panel_paths() -> set[tuple[str, ...]]:
+    src = GPU_VIEW.read_text(encoding="utf-8")
+    chains = _CHAIN.findall(src)
+    assert chains, "the GPU panel reads no snapshot fields — did it move?"
+    return {tuple(re.findall(r"[A-Za-z_]+", c)) for c in chains}
+
+
+def test_the_gpu_panel_only_reads_fields_the_gate_reports(bootstrapped_client):
+    """Every `snap.x.y` on the page has to exist in the payload.
+
+    The panel is polled every few seconds and shows what the server is doing to
+    the card, so a renamed key would not throw — it would quietly print nothing
+    next to "Taken off the card", which is the one line an admin reads when a
+    story stopped answering.
+    """
+    snap = bootstrapped_client.app.state.gpu.snapshot()
+    for path in sorted(_panel_paths()):
+        node = snap
+        for part in path:
+            if isinstance(node, list) and part == "length":
+                break
+            assert isinstance(node, dict) and part in node, (
+                f"Gpu.svelte reads snap.{'.'.join(path)}, which the snapshot does not have"
+            )
+            node = node[part]

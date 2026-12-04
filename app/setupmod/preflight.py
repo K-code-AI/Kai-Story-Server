@@ -22,6 +22,14 @@ def _row(id_: str, label: str, status_: str, detail: str, data: dict | None = No
     return {"id": id_, "label": label, "status": status_, "detail": detail, "data": data or {}}
 
 
+def _mib(raw: str) -> float | None:
+    """MiB as a number, or None when the driver answered with something else."""
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def probe_gpu() -> dict:
     exe = shutil.which("nvidia-smi")
     if not exe:
@@ -30,7 +38,7 @@ def probe_gpu() -> dict:
         out = subprocess.run(
             [
                 exe,
-                "--query-gpu=name,memory.total,driver_version",
+                "--query-gpu=name,memory.total,driver_version,memory.used",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -48,6 +56,10 @@ def probe_gpu() -> dict:
                         "name": parts[0],
                         "memory_total_mib": float(parts[1]),
                         "driver": parts[2] if len(parts) > 2 else None,
+                        # Live, not capacity. A scheduler page has to say what is
+                        # on the card *now*, and a driver that will not answer
+                        # (MIG, some APUs) should read as unknown, not as zero.
+                        "memory_used_mib": _mib(parts[3]) if len(parts) > 3 else None,
                     }
                 )
         if not gpus:

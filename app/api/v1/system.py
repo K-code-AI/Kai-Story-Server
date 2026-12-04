@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 
 import app
-from app.auth.deps import AdminOrSetup, Db, has_users
+from app.auth.deps import AdminOrSetup, AdminUser, Db, has_users
 from app.auth.security import USERNAME_RE, create_session, hash_password
 from app.core.errors import ApiError, conflict
 from app.db.models import User
@@ -44,6 +44,33 @@ def system_info(db: Db) -> dict:
         "setup_complete": is_complete(db),
         "has_users": has_users(db),
     }
+
+
+@router.get("/system/gpu")
+def gpu_state(request: Request, admin: AdminUser) -> dict:
+    """Who holds the card right now: the gate, the models, the VRAM (§3.7).
+
+    Admin-only because it names the models on this machine and what the server
+    is willing to throw off the GPU for a picture. It never raises: an engine
+    that is switched off is the most useful thing this page can report.
+    """
+    return request.app.state.gpu.snapshot()
+
+
+class GpuPolicyIn(BaseModel):
+    policy: str = Field(min_length=1, max_length=24)
+
+
+@router.put("/system/gpu")
+def gpu_policy(body: GpuPolicyIn, db: Db, admin: AdminUser, request: Request) -> dict:
+    """Choose the arbitration policy: `coexist`, `image-first`, `serialize`."""
+    gpu = request.app.state.gpu
+    try:
+        gpu.set_policy(body.policy)
+    except ValueError as exc:
+        raise ApiError("unknown_policy", str(exc), 400) from exc
+    gpu.save(db)
+    return gpu.snapshot()
 
 
 @router.post("/system/preflight")

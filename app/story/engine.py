@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import contextmanager
+from typing import Iterator
 
 from sqlalchemy import select
 
@@ -330,24 +332,27 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
     async def on_delta(text: str) -> None:
         await broadcast("turn.delta", {"story_id": story_id, "turn_id": turn_id, "text": text})
 
-    try:
-        raw, narrative, choices, model, dropped, proposals = await _generate(
-            gateway, story_id, user_id, messages, on_delta
-        )
-    except Exception as exc:  # BackendError etc.: surface, never crash the loop
-        code = getattr(exc, "code", "generation_failed")
-        message = getattr(exc, "message", str(exc))
-        log.warning("story %s turn %s failed: %s", story_id, turn_id, message)
-        with session_factory() as db:
-            t = db.get(StoryTurn, turn_id)
-            t.raw = f"__error__:{message[:500]}"
-            db.commit()
-            db.refresh(t)
-        await publish(
-            "turn.error",
-            {"story_id": story_id, "turn_id": turn_id, "code": code, "message": message},
-        )
-        return t
+    await _gpu_wake(app, story_id, publish)
+
+    with _gpu_turn(app, story_id):
+        try:
+            raw, narrative, choices, model, dropped, proposals = await _generate(
+                gateway, story_id, user_id, messages, on_delta
+            )
+        except Exception as exc:  # BackendError etc.: surface, never crash the loop
+            code = getattr(exc, "code", "generation_failed")
+            message = getattr(exc, "message", str(exc))
+            log.warning("story %s turn %s failed: %s", story_id, turn_id, message)
+            with session_factory() as db:
+                t = db.get(StoryTurn, turn_id)
+                t.raw = f"__error__:{message[:500]}"
+                db.commit()
+                db.refresh(t)
+            await publish(
+                "turn.error",
+                {"story_id": story_id, "turn_id": turn_id, "code": code, "message": message},
+            )
+            return t
 
     with session_factory() as db:
         t = db.get(StoryTurn, turn_id)
@@ -422,6 +427,47 @@ async def _recall(app, story_id: int, user_input: str | None) -> tuple[str, dict
 # asyncio keeps only weak references to running tasks, and a garbage-collected
 # extraction job looks exactly like a memory system that never writes anything.
 _JOBS: set[asyncio.Task] = set()
+
+
+@contextmanager
+def _gpu_turn(app, story_id: int) -> Iterator[None]:
+    """Tell the GPU scheduler a turn holds the card, for as long as it does.
+
+    The scheduler exists so a picture can ask "is somebody mid-sentence?"
+    without the story having to know anything about pictures. It only needs the
+    truth about the window, which is this function: in before the first token,
+    out after the last one, including the paths where the turn fell over.
+    """
+    gpu = getattr(app.state, "gpu", None)
+    if gpu is None:  # a Server built without the scheduler plays stories anyway
+        yield
+        return
+    gpu.turn_started(story_id)
+    try:
+        yield
+    finally:
+        gpu.turn_finished(story_id)
+
+
+async def _gpu_wake(app, story_id: int, publish) -> None:
+    """Bring a parked story model back before asking it for a turn.
+
+    Under `image-first` and `serialize` the model is off the card because art
+    wanted it, and the turn that follows is where the player would otherwise
+    just find out. The wait is measured and said out loud: a reload is minutes
+    on a cold disk, and a spinner that hides that teaches the player that Kai is
+    slow, which is a lie about a disk. Blocking, so it goes off the loop.
+    """
+    gpu = getattr(app.state, "gpu", None)
+    if gpu is None:
+        return
+    try:
+        wake = await asyncio.to_thread(gpu.wake_for_story)
+    except Exception:  # noqa: BLE001 — a turn must not die on the scheduler's arithmetic
+        log.warning("gpu wake failed before story %s", story_id, exc_info=True)
+        return
+    if wake.get("woke"):
+        await publish("gpu.wake", {"story_id": story_id, **wake})
 
 
 def _schedule_memory(app, story_id: int) -> None:
