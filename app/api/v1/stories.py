@@ -37,6 +37,10 @@ class StoryPatch(BaseModel):
     `cover_image` is a storage ref (`data:...`) that stays empty until image
     generation lands in M4; setting it by hand is allowed so a person can put
     their own picture on a shelf tile today.
+
+    `auto_art` is the switch on that tile: Kai draws the scene on screen when a
+    turn ends, unless this story says otherwise. A story nobody illustrated is a
+    story someone chose, not a story the machine forgot.
     """
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -44,6 +48,7 @@ class StoryPatch(BaseModel):
     genre: str | None = Field(default=None, max_length=60)
     tags: list[str] | None = Field(default=None, max_length=12)
     cover_image: str | None = Field(default=None, max_length=500)
+    auto_art: bool | None = Field(default=None)
 
 
 def _clean_tags(values: list[str] | None) -> list[str]:
@@ -82,6 +87,7 @@ def _story_out(
         "genre": s.genre,
         "tags": list(s.tags or []),
         "cover_image": s.cover_image,
+        "auto_art": bool(s.auto_art),
         "status": s.status,
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
@@ -208,6 +214,8 @@ def update_story(story_id: int, body: StoryPatch, user: CurrentUser, db: Db) -> 
         if field in values:
             text = str(values[field] or "").strip()
             setattr(story, field, text[: (500 if field == "cover_image" else 200)] or None)
+    if "auto_art" in values:
+        story.auto_art = bool(values["auto_art"])
     db.commit()
     db.refresh(story)
     return _story_out(story)

@@ -30,6 +30,7 @@ from app.api.v1.stories import _get_visible_story
 from app.auth.deps import AdminUser, CurrentUser, Db
 from app.core.errors import ApiError, not_found
 from app.db.models import Chapter, Scene
+from app.images import auto as auto_art
 from app.images.workflows import (
     SHAPE_PRESETS,
     STYLE_PRESETS,
@@ -149,6 +150,29 @@ def generate(body: GenerateIn, user: CurrentUser, db: Db, request: Request) -> d
     )
     job = request.app.state.image_jobs.start(req, subject)
     return {"job": job.as_dict()}
+
+
+@router.get("/auto")
+def auto_plan(story_id: int, user: CurrentUser, db: Db, request: Request) -> dict:
+    """What Kai would draw for this story between turns, and why it would not.
+
+    A picture that shows up by itself is only trustworthy if the page can say
+    where it came from — and the question a player actually asks is the other
+    one, why the slot is still empty. So the decision is readable, with the
+    words Kai would send, before any GPU is involved. Nothing here starts one.
+    """
+    _get_visible_story(db, user, story_id)
+    decision = auto_art.plan(request.app, db, story_id)
+    ask = decision["ask"]
+    return {
+        "story_id": story_id,
+        "scene_id": decision["scene_id"],
+        "will_draw": ask is not None,
+        "reason": decision["reason"],
+        "message": decision["message"],
+        "prompt": ask.prompt if ask is not None else None,
+        "job": decision["job"],
+    }
 
 
 @router.get("/jobs")

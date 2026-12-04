@@ -155,7 +155,7 @@ class ImageJobs:
             )
 
         job = ImageJob(
-            id=_job_id(subject),
+            id=slot_job_id(subject),
             prompt=req.prompt,
             subject=subject or {},
             style=req.style,
@@ -193,7 +193,7 @@ class ImageJobs:
         job.status = "complete"
 
 
-def _job_id(subject: dict[str, Any] | None) -> str:
+def slot_job_id(subject: dict[str, Any] | None) -> str:
     """One slot, one job: drawing the same cover twice is one job, not two.
 
     A free-form request with nowhere to land gets a random id, because there is

@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from app.core.errors import not_found
 from app.core.ws import publish_event
+from app.images import auto as art_service
 from app.story import scenes
 from app.db.models import Character, Story, StoryTurn, World, utcnow
 from app.story import memory_service
@@ -386,6 +387,7 @@ async def _play_turn_inner(app, story_id: int, user_input: str | None, user_id: 
     for i, v in enumerate(verdicts):
         await publish("state.change", event_payload(story_id, turn_id, "model", i, v))
     _schedule_memory(app, story_id)
+    _schedule_art(app, story_id)
     return t
 
 
@@ -428,6 +430,25 @@ def _schedule_memory(app, story_id: int) -> None:
     except RuntimeError:  # no loop: a sync caller, e.g. a script
         return
     task = loop.create_task(memory_service.run_after_turn(app, story_id))
+    _JOBS.add(task)
+    task.add_done_callback(_JOBS.discard)
+
+
+def _schedule_art(app, story_id: int) -> None:
+    """Draw the scene that is on screen, while the player reads what just happened.
+
+    Same shape as the memory job and for the same reason: the turn is over, the
+    reply is sent, and anything still owed happens on its own. Art waits for
+    nothing here and nothing here waits for it — a story with an image engine
+    switched off plays exactly like one with no engine at all.
+    """
+    if not hasattr(app.state, "image_jobs"):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # no loop: a sync caller, e.g. a script
+        return
+    task = loop.create_task(art_service.art_after_turn(app, story_id))
     _JOBS.add(task)
     task.add_done_callback(_JOBS.discard)
 
