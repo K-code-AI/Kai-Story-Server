@@ -15,6 +15,7 @@ from app.api.v1 import (
     runtime,
     scenes,
     state,
+    setup_comfyui,
     stories,
     system,
     users,
@@ -24,6 +25,8 @@ from app.api.v1 import (
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(system.router)
+# Wizard step 5: the same three doors as the Setup page, open forever after.
+api_router.include_router(setup_comfyui.router)
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(events.router)

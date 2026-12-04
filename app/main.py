@@ -151,6 +151,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.comfy = comfy
     application.state.image_jobs = ImageJobs(application.state, comfy)
 
+    # The managed install behind wizard step 5 (§2c). Nothing here downloads on
+    # its own: the pin, the venv and the low-VRAM flags are decided in
+    # app/runtime/comfyinstall.py, and a person presses the button.
+    from app.runtime.comfyinstall import ComfyInstaller
+
+    application.state.comfy_install = ComfyInstaller(
+        application.state,
+        application.state.storage_roots,
+        comfy,
+        settings.home / "comfyui-install.json",
+    )
+
     install_error_handlers(application)
 
     from fastapi.middleware.cors import CORSMiddleware

@@ -138,7 +138,26 @@ def move_cancel(job_id: str, request: Request, db: Db, admin: AdminOrSetup) -> d
 
 @router.get("/setup/status")
 def setup_status(request: Request, db: Db, admin: AdminOrSetup) -> dict:
-    return wizard_status(db, storage_roots_ok=_roots_all_chosen(request))
+    return wizard_status(
+        db,
+        storage_roots_ok=_roots_all_chosen(request),
+        images=_images_step(request),
+    )
+
+
+def _images_step(request: Request) -> dict | None:
+    """Step 5 as the engine actually is: answered, skipped, or still open."""
+    installer = getattr(request.app.state, "comfy_install", None)
+    if installer is None:
+        return None
+    status = installer.status()
+    return {
+        "done": bool(status.get("connected")) or bool(status.get("skipped")),
+        "outcome": status.get("outcome"),
+        "skipped": bool(status.get("skipped")),
+        "connected": bool(status.get("connected")),
+        "repairable": bool(status.get("repairable")),
+    }
 
 
 @router.post("/setup/admin", status_code=201)

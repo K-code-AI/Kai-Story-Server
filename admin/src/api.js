@@ -108,6 +108,18 @@ export const api = {
   fetchJobs: () => req('/api/v1/library/jobs'),
   cancelFetch: (id) => req(`/api/v1/library/jobs/${id}`, { method: 'DELETE' }),
 
+  // wizard step 5 — the three doors to pictures (§2c)
+  setupComfyui: () => req('/api/v1/setup/comfyui'),
+  installComfyui: () => req('/api/v1/setup/comfyui/install', { method: 'POST' }),
+  cancelComfyuiInstall: () => req('/api/v1/setup/comfyui/cancel', { method: 'POST' }),
+  skipComfyui: () => req('/api/v1/setup/comfyui/skip', { method: 'POST' }),
+  connectComfyui: (base_url) =>
+    req('/api/v1/setup/comfyui/connect', { method: 'POST', body: { base_url } }),
+  fetchDefaultCheckpoint: () => req('/api/v1/setup/comfyui/checkpoint', { method: 'POST' }),
+  startComfyui: () => req('/api/v1/setup/comfyui/start', { method: 'POST' }),
+  stopComfyui: () => req('/api/v1/setup/comfyui/stop', { method: 'POST' }),
+  repairComfyui: () => req('/api/v1/setup/comfyui/repair', { method: 'POST' }),
+
   events: (afterSeq) => req(`/api/v1/events?after_seq=${afterSeq}`),
 
   // images — the engine, the asks, and where the pictures landed

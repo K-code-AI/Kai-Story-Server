@@ -11,8 +11,10 @@ story systems, memory, data and administration. See `../BUILD_PLAN.md`.
 
 - API docs (OpenAPI contract): `http://localhost:8300/docs`
 - Health: `GET /healthz`
-- Setup wizard API (steps 1–3 live): `POST /api/v1/system/preflight`,
-  `PUT /api/v1/system/storage`, `POST /api/v1/setup/admin`, `POST /api/v1/setup/complete`
+- Setup wizard API (steps 1–5 live): `POST /api/v1/system/preflight`,
+  `PUT /api/v1/system/storage`, `POST /api/v1/setup/admin`, `POST /api/v1/setup/complete`, and
+  step 5's three doors under `/api/v1/setup/comfyui` — `GET` status, `POST install|cancel|skip|
+  connect|checkpoint|start|stop|repair`
 - Realtime: `WS /ws?token=…&last_seq=…` (durable events, resume-by-seq)
 
 Env (all `KAI_`-prefixed): `KAI_HOME` (default `~/.kai-story`), `KAI_HOST`, `KAI_PORT`.

@@ -38,16 +38,34 @@ def has_admin(db: Session) -> bool:
     return db.execute(stmt).first() is not None
 
 
-def wizard_status(db: Session, storage_roots_ok: bool) -> dict:
+def wizard_status(db: Session, storage_roots_ok: bool, images: dict | None = None) -> dict:
+    """The wizard as it stands right now.
+
+    `images` arrives from the caller because the honest answer — is a picture
+    engine answering? — lives outside the database, and a step that reports a
+    stored guess would tell someone their pictures are ready when the engine is
+    switched off. Absent means not looked, which is its own answer.
+    """
     admin_ok = has_admin(db)
     complete = is_complete(db)
+    images_step = {"done": False, "required": False, "looked": False}
+    if images is not None:
+        images_step = {
+            "done": bool(images.get("done")),
+            "required": False,
+            "looked": True,
+            "outcome": images.get("outcome"),
+            "skipped": bool(images.get("skipped")),
+            "connected": bool(images.get("connected")),
+            "repairable": bool(images.get("repairable")),
+        }
     return {
         "setup_complete": complete,
         "steps": {
             "storage": {"done": storage_roots_ok, "required": True},
             "admin": {"done": admin_ok, "required": True},
             "ai": {"done": False, "required": False, "milestone": "M1"},
-            "images": {"done": False, "required": False, "milestone": "M4"},
+            "images": images_step,
             "play": {"done": complete, "required": True},
         },
     }

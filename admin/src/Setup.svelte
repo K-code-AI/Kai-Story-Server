@@ -162,6 +162,119 @@
     }
   }
 
+  // ---- Step 5: pictures --------------------------------------------------
+  let comfy = $state(null);
+  let connectUrl = $state('http://127.0.0.1:8188');
+  let testPrompt = $state('a lighthouse above a grey sea at dusk');
+  let testJob = $state(null);
+
+  async function loadStep5() {
+    error = '';
+    try {
+      comfy = await api.setupComfyui();
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  // A 2.5 GB install outlasts a patient glance, and the admin console has no
+  // live bus: ask on its own clock while something is moving.
+  $effect(() => {
+    if (!comfy?.job || comfy.job.status !== 'running') return;
+    const timer = setInterval(async () => {
+      try {
+        comfy = await api.setupComfyui();
+      } catch {
+        /* the next tick asks again */
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+
+  $effect(() => {
+    if (!testJob || testJob.status !== 'running') return;
+    const timer = setInterval(async () => {
+      try {
+        testJob = (await api.pictureJob(testJob.id)).job;
+      } catch {
+        /* the next tick asks again */
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+
+  async function installComfy() {
+    error = '';
+    note = '';
+    try {
+      const { job } = await api.installComfyui();
+      note = `Installing ComfyUI ${job.version} — gigabytes, and its own Python environment. Leave this open or come back to it.`;
+      await loadStep5();
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function stopInstall() {
+    error = '';
+    try {
+      await api.cancelComfyuiInstall();
+      note = 'Stopped. Picking up where it stopped stays a button on this card.';
+      await loadStep5();
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function connectComfy() {
+    error = '';
+    note = '';
+    try {
+      comfy = await api.connectComfyui(connectUrl.trim());
+      if (!comfy.connected) note = 'The address is kept. Kai draws as soon as it answers.';
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function skipPictures() {
+    error = '';
+    try {
+      comfy = await api.skipComfyui();
+      note = 'No pictures for now. The story reads fine without them.';
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function repairComfy() {
+    error = '';
+    try {
+      comfy = await api.repairComfyui();
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function getCheckpoint() {
+    error = '';
+    try {
+      const { job } = await api.fetchDefaultCheckpoint();
+      note = `Downloading ${job.file ?? 'the default checkpoint'} into this ComfyUI's own model folder — Models → Recent jobs has the bytes.`;
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function drawTest() {
+    error = '';
+    try {
+      testJob = (await api.generatePicture({ prompt: testPrompt.trim() })).job;
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
   async function instanceAction(fn, msg) {
     error = '';
     try {
@@ -176,7 +289,7 @@
 
 <h2>Setup wizard</h2>
 <p class="dim">
-  Steps 5–7 (pictures, memory, play QR) arrive with M4/M5.
+  Step 5 (pictures) is live; the play QR arrives with M5.
   Status: <strong>{setupComplete ? 'complete ✓' : 'in progress'}</strong>
 </p>
 
@@ -330,6 +443,89 @@
 </section>
 
 <section class="card">
+  <h3>5 · Pictures</h3>
+  <button onclick={loadStep5}>Load picture options</button>
+
+  {#if comfy}
+    {#if comfy.connected}
+      <p class="ok-text">
+        Drawing with {comfy.engine.version ?? 'ComfyUI'} at {comfy.url} ·
+        {comfy.engine.checkpoints.length}
+        {comfy.engine.checkpoints.length === 1 ? 'checkpoint' : 'checkpoints'} in it
+      </p>
+    {:else if comfy.outcome === 'skipped'}
+      <p class="dim">No pictures yet — the story stays text-only. Adding them stays a press away, here.</p>
+    {:else if comfy.job && comfy.job.status === 'running'}
+      <p class="dim small">{comfy.job.step_label}… {comfy.job.percent}% · {comfy.job.elapsed}s</p>
+      <button onclick={stopInstall}>Stop</button>
+    {:else if comfy.outcome === 'failed'}
+      <p class="error-text">
+        It stopped at “{comfy.step_label ?? 'the start'}”: {comfy.error}
+      </p>
+      <button class="primary" onclick={installComfy}>Pick up where it stopped</button>
+    {:else if comfy.repairable}
+      <p class="dim">The managed ComfyUI is {comfy.outcome} and not answering.</p>
+      <button onclick={repairComfy}>Repair</button>
+    {/if}
+
+    {#if !comfy.connected}
+      <h4 class="sub">Install it for me</h4>
+      <p class="dim small">
+        ComfyUI {comfy.version ?? ''} into {comfy.dir}, in its own Python environment, started with
+        <code>--lowvram</code> and a VRAM reserve so the story keeps its share of the card.
+        Nothing of Kai's is touched, and a half-finished install resumes where it stopped.
+      </p>
+      <button
+        class="primary"
+        onclick={installComfy}
+        disabled={comfy.job && comfy.job.status === 'running'}
+      >
+        {comfy.outcome === 'running' ? 'Pick up where it stopped' : 'Install ComfyUI'}
+      </button>
+      <details>
+        <summary class="dim small">what this runs</summary>
+        <pre class="plan">{comfy.plan.join('\n')}</pre>
+      </details>
+
+      <h4 class="sub">…or connect a ComfyUI that is already running</h4>
+      <label>
+        <span class="dim">Address — where ComfyUI listens, usually http://127.0.0.1:8188</span>
+        <input bind:value={connectUrl} placeholder="http://127.0.0.1:8188" />
+      </label>
+      <button onclick={connectComfy} disabled={!connectUrl.trim()}>Connect</button>
+
+      <h4 class="sub">…or skip, text only for now</h4>
+      <button onclick={skipPictures}>No pictures for now</button>
+    {:else}
+      <h4 class="sub">A checkpoint to draw with</h4>
+      <p class="dim small">
+        {comfy.default_checkpoint.label} (~{(comfy.default_checkpoint.approx_mb / 1024).toFixed(1)} GB)
+        into this ComfyUI's own <code>models/checkpoints</code> — the folder the engine can see.
+      </p>
+      <button onclick={getCheckpoint}>Download {comfy.default_checkpoint.file}</button>
+
+      <h4 class="sub">A test picture</h4>
+      <input bind:value={testPrompt} placeholder="what should the test picture show?" />
+      <button onclick={drawTest} disabled={!testPrompt.trim() || testJob?.status === 'running'}>
+        Draw one
+      </button>
+      {#if testJob}
+        <p class="dim small">
+          {#if testJob.status === 'running'}
+            {testJob.progress?.percent == null ? 'queued' : `${Math.round(testJob.progress.percent)}%`} · {testJob.elapsed}s
+          {:else if testJob.status === 'complete'}
+            done in {testJob.elapsed}s · seed {testJob.seed} · saved as {testJob.media_ref}
+          {:else}
+            {testJob.error ?? 'it failed'}
+          {/if}
+        </p>
+      {/if}
+      <p class="dim small">Admin → Images has the same test with the picture next to it.</p>
+    {/if}
+  {/if}
+</section>
+
+<section class="card">
   <h3>7 · Finish</h3>
   <button class="primary" onclick={finish} disabled={busy}>Mark setup complete</button>
 </section>
@@ -358,5 +554,6 @@
   .row-actions { display: flex; gap: 6px; }
   .row-line button, .form-grid button { padding: 4px 10px; font-size: 0.8rem; }
   .form-grid { display: grid; gap: 8px; margin-top: 10px; }
+  .plan { font-size: 0.72rem; overflow-x: auto; color: var(--text-dim); }
   select { background: var(--bg-raised); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; width: 100%; }
 </style>
