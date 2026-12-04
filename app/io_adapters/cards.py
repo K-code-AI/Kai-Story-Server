@@ -14,6 +14,16 @@ Two rules drive this whole module, and both come from the specs themselves.
 
 V3 wins over V2 when a PNG carries both, per the V3 spec; exporting V3 content
 as V2 backfills the `chara` chunk and stamps the warning the spec asks for.
+Chunk keywords are matched case-insensitively and exactly, which is what the
+files in the wild and every other reader do.
+
+The oldest cards in a folder predate all three specs: they are Tavern's own
+character object, where the name is `char_name`, the conversation its owner was
+having is filed inside the card as `chat`, and `world_book` carries the setting
+the character makes sense in. Kai reads the name from whichever spelling the
+file uses, keeps the rest of the object verbatim, and says out loud how many
+messages came along in it — a card that silently loses somebody's story is
+indistinguishable from one that never had a story to lose.
 """
 
 from __future__ import annotations
@@ -45,6 +55,11 @@ BACKFILL_WARNING = (
     "application to use this character card properly."
 )
 
+LEGACY_NAME_WARNING = (
+    "An old Tavern card: its name is filed under `char_name`, the spelling "
+    "Tavern used before the character card spec picked `name`."
+)
+
 # Fields the card spec defines that Kai's engine does not act on. They are
 # stored, they survive export, and they are reported — they are not silently
 # turned into prompt text, because a card's system_prompt would override the
@@ -57,6 +72,16 @@ UNACTED_FIELDS = (
     "character_book",
     "assets",
     "creator_notes_multilingual",
+    # Tavern wrote its own card object before any card spec existed, and that
+    # object hangs a little more off the character than the spec ever did.
+    "char_word",
+    "talkativeness",
+    "avatar",
+    "avatar_style",
+    "category",
+    "world_book",
+    "chat",
+    "last_msg",
 )
 
 # V3-only keys, kept for the export report.
@@ -70,6 +95,11 @@ V3_ONLY_FIELDS = (
     "modification_date",
     "creator_notes_multilingual",
 )
+
+
+# The oldest Tavern card spells its character's name `char_name` and files the
+# conversation the owner was having inside the card itself.
+LEGACY_NAME_FIELD = "char_name"
 
 
 class CardError(Exception):
@@ -109,7 +139,7 @@ class CardDoc:
         return {
             "spec": self.spec,
             "spec_version": self.spec_version,
-            "name": _text(data, "name"),
+            "name": _card_name(data),
             "nickname": _text(data, "nickname"),
             "creator": _text(data, "creator"),
             "character_version": _text(data, "character_version"),
@@ -195,6 +225,14 @@ def _from_object(obj: dict[str, Any], *, source_chunk: str) -> CardDoc:
             warnings.append("spec_version_unreadable")
     if spec == SPEC_V1:
         warnings.append("v1_card_no_metadata")
+    if LEGACY_NAME_FIELD in data and not _text(data, "name"):
+        # Nothing else in this object says who the character is, so without the
+        # fallback below the library would gain "Unnamed character" next to the
+        # dozen names the person could see in the file.
+        warnings.append(LEGACY_NAME_WARNING)
+    carried = _chat_size(data)
+    if carried:
+        warnings.append(_chat_warning(carried))
 
     return CardDoc(
         spec=spec,
@@ -263,8 +301,13 @@ def _convert(out: dict[str, Any], spec: str, doc: CardDoc) -> dict[str, Any]:
 def card_from_png(data: bytes) -> CardDoc:
     """Read the card out of a PNG. V3 wins when both chunks are present."""
     entries = {key: value for key, value in png.data_chunks_text(data)}
-    v3 = entries.get(CHUNK_V3)
-    v2 = entries.get(CHUNK_V2)
+    # Keywords are matched case-insensitively and exactly, which is what every
+    # other reader does: files out of the wild arrive as `Chara` as often as
+    # `chara`, and a plain prefix match would grab the V3 asset chunks
+    # (`chara-ext-asset_:…`) that share the beginning of the name.
+    lowered = {key.lower(): value for key, value in entries.items()}
+    v3 = lowered.get(CHUNK_V3)
+    v2 = lowered.get(CHUNK_V2)
     if v3:
         try:
             return _decode_chunk(v3, CHUNK_V3)
@@ -313,7 +356,7 @@ def character_fields(doc: CardDoc) -> dict[str, Any]:
     data = doc.data
     tags = [t for t in _list(data, "tags") if t][:20]
     return {
-        "name": (_text(data, "name") or "Unnamed character")[:MAX_NAME],
+        "name": (_card_name(data) or "Unnamed character")[:MAX_NAME],
         "summary": _text(data, "description") or None,
         "personality": _text(data, "personality") or None,
         "appearance": None,
@@ -346,6 +389,11 @@ def build_doc(character, spec: str = SPEC_V3) -> CardDoc:
     meta = character.source_meta or {}
     data: dict[str, Any] = dict(meta.get("card") or {})
     data["name"] = character.name
+    if LEGACY_NAME_FIELD in data:
+        # Editing the name here must not leave the old spelling behind telling a
+        # different story: a card with two names has no way to say which one is
+        # current, and the tools that read `char_name` read only that.
+        data[LEGACY_NAME_FIELD] = character.name
     data["description"] = character.summary or ""
     data["personality"] = character.personality or ""
     data["first_mes"] = character.greeting or ""
@@ -367,6 +415,39 @@ def build_doc(character, spec: str = SPEC_V3) -> CardDoc:
 
 
 # ------------------------------------------------------------------ helpers
+
+
+def card_name(doc: "CardDoc") -> str:
+    """The card's own character name, capped for a manifest row."""
+    return _card_name(doc.data)[:120]
+
+
+def _card_name(data: dict[str, Any]) -> str:
+    """The character's name, in whichever spelling this card uses.
+
+    The two are tried in order, never merged: a card that has both is read by
+    its `name`, because that is the field the spec defines and the one every
+    other application will read.
+    """
+    return _text(data, "name") or _text(data, LEGACY_NAME_FIELD)
+
+
+def _chat_size(data: dict[str, Any]) -> int:
+    """How many messages this card is carrying, if it carries any."""
+    chat = data.get("chat")
+    if isinstance(chat, list):
+        return len(chat)
+    if isinstance(chat, dict):
+        return len(chat)
+    return 0
+
+
+def _chat_warning(messages: int) -> str:
+    return (
+        f"This card carries a chat log of {messages} "
+        f"{'message' if messages == 1 else 'messages'}. Kai imports the "
+        "character, not the conversation, so that history stays in the file."
+    )
 
 
 def _text(data: dict[str, Any], key: str) -> str:

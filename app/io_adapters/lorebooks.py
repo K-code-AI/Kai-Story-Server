@@ -170,6 +170,11 @@ def _book_from_doc(doc: dict) -> Book:
         inner = doc["character_book"]
         card = doc
         origin = "character_book"
+    elif isinstance(doc.get("world_book"), dict):
+        # Tavern's own card object, the one that predates `character_book`.
+        inner = doc["world_book"]
+        card = doc
+        origin = "world_book"
     elif isinstance(doc.get("world_info"), dict):
         # Some exports wrap the book in a "world_info" key.
         inner = doc["world_info"]
@@ -292,7 +297,9 @@ def _entry(raw: dict, index: int) -> tuple[EntryDraft, list[str]]:
 def _book_name(inner: dict, card: dict | None) -> str:
     name = _text(inner.get("world_name")) or _text(inner.get("name"))
     if not name and card is not None:
-        card_name = _text(card.get("name"))
+        # An old Tavern card calls its character `char_name`, and a book that
+        # came inside a card is named after it or it is impossible to find.
+        card_name = _text(card.get("name")) or _text(card.get("char_name"))
         name = f"{card_name} lore" if card_name else ""
     return (name or "Imported world")[:TITLE_CHARS]
 

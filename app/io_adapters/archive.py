@@ -271,7 +271,14 @@ def _from_json(member: Member) -> tuple[Item | None, str | None]:
     if not isinstance(doc, dict):
         return None, "a JSON list or value, not a card or a book"
 
-    if str(doc.get("spec") or "") in _CARD_SPECS or "name" in doc and "first_mes" in doc:
+    # A card either says which spec it is or looks like one. The old Tavern
+    # spelling of the name belongs in that second test for the same reason
+    # `name` does: a carry object with a `world_book` in it reads as a book as
+    # well, and the character is the thing a person went looking for.
+    looks_like_card = str(doc.get("spec") or "") in _CARD_SPECS or (
+        "first_mes" in doc and ("name" in doc or cards.LEGACY_NAME_FIELD in doc)
+    )
+    if looks_like_card:
         try:
             card = cards.decode_payload(member.data)
         except (cards.CardError, png.PngError) as exc:
@@ -317,7 +324,7 @@ def _book_inside(doc: cards.CardDoc) -> lorebooks.Book | None:
     that is easiest to lose: the character arrives and the three hundred entries
     that made her world coherent do not.
     """
-    if not isinstance(doc.data.get("character_book"), dict):
+    if not any(isinstance(doc.data.get(key), dict) for key in ("character_book", "world_book")):
         return None
     try:
         return lorebooks.parse_lorebook(doc.data)
@@ -326,8 +333,9 @@ def _book_inside(doc: cards.CardDoc) -> lorebooks.Book | None:
 
 
 def _card_name(doc: cards.CardDoc) -> str:
-    name = str(doc.data.get("name") or "").strip()
-    return name[:120]
+    # The card's own name beats the filename, and an old Tavern card spells it
+    # `char_name` — the reader already knows which spelling this file uses.
+    return cards.card_name(doc)
 
 
 def plan(members: list[Member]) -> tuple[list[Item], list[dict]]:
