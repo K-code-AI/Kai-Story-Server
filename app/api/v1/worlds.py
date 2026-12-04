@@ -10,6 +10,13 @@ An imported lorebook goes through the same two calls as a character card:
 knobs Kai will not act on — and `POST /worlds/import/confirm` is the moment a
 person agrees. A 300-entry book is somebody else's writing, and the alternative
 is a world full of rules the player never read.
+
+A world can also go the other way, out to the rest of the house: `/publish` puts
+the setting on the shelf and `/unpublish` takes it down. That is the character
+rule, not the story rule — a setting has no transcript to keep, and its rules and
+lore are the thing you would want from another player — so the whole thing
+travels, entries and their trigger words included, and only the provenance of the
+author's file stays home. See `app/story/discovery.py`.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from app.auth.deps import CurrentUser, Db
 from app.core.errors import ApiError, conflict, forbidden, not_found
 from app.db.models import LoreEntry, World
 from app.io_adapters import lorebooks
+from app.story import discovery
 
 router = APIRouter(prefix="/worlds", tags=["worlds"])
 
@@ -96,6 +104,10 @@ def _world_out(w: World, lore: list[LoreEntry] | None = None) -> dict:
         "tech_level": w.tech_level,
         "magic_level": w.magic_level,
         "tags": w.tags or [],
+        # Out on the shelf right now. A library where you cannot see what
+        # strangers can read is a privacy problem you learn about afterwards.
+        "published": bool(w.published),
+        "published_at": w.published_at.isoformat() if w.published_at else None,
         "created_at": w.created_at.isoformat(),
         "updated_at": w.updated_at.isoformat(),
         "lore": [_lore_out(e) for e in (lore if lore is not None else w.lore)],
@@ -134,7 +146,11 @@ def create_world(body: WorldIn, user: CurrentUser, db: Db) -> dict:
 
 @router.get("/{world_id}")
 def get_world(world_id: int, user: CurrentUser, db: Db) -> dict:
-    return _world_out(_get_visible_world(db, user, world_id))
+    world = _get_visible_world(db, user, world_id)
+    # `origin` on the detail page only, never per list row: the shelf is what a
+    # cast list is for, and whose book a setting came from is a thing you read
+    # once you are standing in front of it.
+    return {**_world_out(world), "origin": discovery.world_credit(db, world)}
 
 
 @router.put("/{world_id}")
@@ -152,6 +168,34 @@ def delete_world(world_id: int, user: CurrentUser, db: Db) -> dict:
     db.delete(world)
     db.commit()
     return {"ok": True}
+
+
+@router.post("/{world_id}/publish")
+def publish_world(world_id: int, user: CurrentUser, db: Db) -> dict:
+    """Put a setting on the shelf for everybody in the house.
+
+    The answer quotes `WORLD_SHARED_WORDS` rather than the page paraphrasing it,
+    so the sentence under the button and the thing the server did cannot drift
+    apart — and with a world there is genuinely a lot to say: the rules, every
+    lore entry, and the trigger words that decide when each one is spoken.
+    """
+    world = discovery.publish_world(db, _get_visible_world(db, user, world_id))
+    db.commit()
+    db.refresh(world)
+    return {**_world_out(world, lore=[]), "message": discovery.WORLD_SHARED_WORDS}
+
+
+@router.delete("/{world_id}/publish")
+def unpublish_world(world_id: int, user: CurrentUser, db: Db) -> dict:
+    """Take it down. Copies other players already made are not recalled — see
+    `discovery.add_shared_world` for why a borrowed setting is theirs now."""
+    world = discovery.unpublish_world(db, _get_visible_world(db, user, world_id))
+    db.commit()
+    db.refresh(world)
+    return {
+        **_world_out(world, lore=[]),
+        "message": "Taken down. Only you can find it now.",
+    }
 
 
 # -- lore entries -------------------------------------------------------

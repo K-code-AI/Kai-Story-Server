@@ -15,6 +15,14 @@ no pages to keep: the row *is* the card, and a card is the thing players have
 always handed each other. So `/discover/characters` shares a card whole and
 `/add` copies it into the reader's library outright — see `discovery` for why an
 added character could never be a pointer at somebody else's row.
+
+Worlds sit on it under the character rule, with one thing added: a setting's lore
+is a book, so `/discover/worlds/{id}` hands over the entries in their order with
+their trigger words and their off switches intact, and `/add` copies the whole
+book into the reader's library. What a world shares with a character is that it
+has no pages — the rules and the lore *are* the thing you would want from another
+player — and what it holds back is the same provenance, the fingerprint and the
+unacted knobs of a file its reader never downloaded.
 """
 
 from __future__ import annotations
@@ -24,9 +32,10 @@ from sqlalchemy import select
 
 from app.api.v1.characters import _character_out
 from app.api.v1.stories import _run_turn, _story_out, _turn_out
+from app.api.v1.worlds import _world_out
 from app.auth.deps import CurrentUser, Db
 from app.core.errors import conflict, not_found
-from app.db.models import Character, Story, User
+from app.db.models import Character, Story, User, World
 from app.story import discovery
 
 router = APIRouter(prefix="/discover", tags=["discover"])
@@ -230,3 +239,99 @@ def add_character(
         ),
     }
 
+
+@router.get("/worlds")
+def browse_worlds(
+    user: CurrentUser,
+    db: Db,
+    tag: str | None = Query(default=None, max_length=40),
+    q: str | None = Query(default=None, max_length=120),
+    sort: str = Query(default="recent", pattern="^(recent|entries)$"),
+    limit: int = Query(default=24, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict:
+    """Every setting somebody chose to share.
+
+    A tile says how many entries the book has, which is the one number that tells
+    a three-line setting from somebody's campaign before you commit an evening to
+    it — and it is why this shelf sorts by `entries` where the story shelf sorts
+    by `turns`. `tags` are the ones with a world under them right now.
+    """
+    items, total = discovery.browse_worlds(
+        db,
+        viewer_id=user.id,
+        tag=tag,
+        q=q,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+    return {"items": items, "total": total, "tags": discovery.world_facets(db)}
+
+
+def _shared_world(db, world_id: int) -> World:
+    world = db.get(World, world_id)
+    if world is None or not world.published:
+        raise not_found("not_shared", "No shared world with that id")
+    if not _account_active(db, world.owner_id):
+        raise not_found("not_shared", "No shared world with that id")
+    return world
+
+
+@router.get("/worlds/{world_id}")
+def shared_world(world_id: int, user: CurrentUser, db: Db) -> dict:
+    """The whole setting, entries included, for the person deciding.
+
+    The entries here carry no ids of their own on purpose: they point into the
+    author's library, and a reader who wanted to edit one would edit the copy
+    they are about to be given.
+    """
+    world = _shared_world(db, world_id)
+    return {
+        **discovery.shared_world_card(world),
+        "creator": _username(db, world.owner_id),
+        "added": discovery.world_copy_of(db, world.id, user.id) is not None,
+    }
+
+
+@router.post("/worlds/{world_id}/add", status_code=201)
+def add_world(
+    world_id: int,
+    user: CurrentUser,
+    db: Db,
+    response: Response,
+) -> dict:
+    """Copy a shared setting, book and all, into the reader's library.
+
+    A story may attach a copied world and never the author's — the same
+    no-pointer rule the story fork runs on, arriving from the other direction.
+    The second tap answers 200 with the world that already exists rather than
+    writing a second copy of a 300-entry book, because the person who double-taps
+    is not the person who wants to find and delete it.
+    """
+    source = _shared_world(db, world_id)
+    if source.owner_id == user.id:
+        raise conflict(
+            "already_yours",
+            "This setting is already yours. Adding is for worlds you did not write.",
+        )
+    world, already = discovery.add_shared_world(db, source, user.id)
+    db.commit()
+    db.refresh(world)
+    if already:
+        response.status_code = 200
+    return {
+        "world": _world_out(world),
+        "already": already,
+        "credit": {
+            "world_id": source.id,
+            "name": source.name,
+            "creator": _username(db, source.owner_id),
+        },
+        "message": (
+            "You already have this setting."
+            if already
+            else f"It is in your library now, with {len(world.lore)} lore "
+            "entries of your own, and stays there even if this one comes down."
+        ),
+    }

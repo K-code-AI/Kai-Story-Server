@@ -364,6 +364,21 @@ class World(Base):
     # file says "you already have this" the way a card does), its origin, the
     # filename it arrived under, and the knobs Kai recorded but did not act on.
     source_meta: Mapped[Any] = mapped_column(JSON, default=None)
+    # The shelf, on the character's terms rather than the story's: a setting has
+    # no transcript to keep, and its rules and lore are exactly what you would
+    # want from another player. So sharing shares the world whole and holds back
+    # only the provenance above — and a copied world gets its own empty
+    # `source_meta`, because the book the author downloaded is not their history.
+    published: Mapped[bool] = mapped_column(Boolean, default=False)
+    published_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    # Credit for the setting this one was copied from, entries and all.
+    forked_from: Mapped[int | None] = mapped_column(
+        ForeignKey("worlds.id", name="fk_worlds_forked_from", ondelete="SET NULL"),
+        default=None,
+        index=True,
+    )
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

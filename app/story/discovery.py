@@ -1,4 +1,4 @@
-"""What a story or a character looks like to somebody who did not write it.
+"""What a story, a character or a world looks like to somebody who did not write it.
 
 Publishing shares the card, not the pages: title, premise, genre, tags, cover,
 and who made it. The transcript stays with its author on purpose. A turn is
@@ -23,6 +23,16 @@ a tile that offered a name and a face and then handed over a stranger would be
 a shelf of hollow people. What stays home is `source_meta`: the provenance of
 the file the author imported, which says nothing about the character and
 everything about where the author's copy came from.
+
+A world travels the same way, for the same reason: a setting has no pages
+either — its rules and its lore are precisely the thing you would ask another
+player for. What a world adds to the problem is that its lore is not one blob.
+An entry's trigger words, its place in the book and its off switch are the
+author's working, and an import that flattened them into prose would hand over
+the words and lose the machine, which is the defect the lorebook import was
+built to avoid. So the copy keeps all of it, entry by entry, and holds back the
+same one thing: the fingerprint and the unacted knobs of the file the author
+downloaded, which are history about a file the reader never saw.
 """
 
 from __future__ import annotations
@@ -32,7 +42,7 @@ from collections import Counter
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Character, Story, StoryTurn, User, utcnow
+from app.db.models import Character, LoreEntry, Story, StoryTurn, User, World, utcnow
 
 #: What a person is agreeing to when they press "share". Said back to them in
 #: the response so the UI can quote the server instead of paraphrasing it.
@@ -49,6 +59,17 @@ CHARACTER_SHARED_WORDS = (
     "Everything this character is made of — description, personality, greeting, "
     "example lines, stats, tags and portrait — is on the shelf, with your "
     "username. Where the card came from is not."
+)
+
+#: A world is shared the way a character is — the whole thing, because a setting
+#: you cannot read is not a setting anybody can use — with the same one
+#: exception. The "words that bring each one up" part is in the sentence on
+#: purpose: an entry's keys are what makes a lorebook behave like itself, and a
+#: person pressing this should know their trigger words are going out too.
+WORLD_SHARED_WORDS = (
+    "Everything this setting is made of — its rules, its lore entries and the "
+    "words that bring each one up — is on the shelf, with your username. Where "
+    "the book came from is not."
 )
 
 
@@ -418,3 +439,224 @@ def character_facets(db: Session, limit: int = 12) -> list[dict]:
     )
     return [{"tag": tag, "count": count} for tag, count in ordered[:limit]]
 
+
+
+def _entry_count():
+    """How big a book is, without loading a single entry body.
+
+    A shelf of worlds is otherwise a grid of names with nothing saying which one
+    is a three-page setting and which one is somebody's eleven-year campaign.
+    """
+    return (
+        select(func.count(LoreEntry.id))
+        .where(LoreEntry.world_id == World.id)
+        .correlate(World)
+        .scalar_subquery()
+    )
+
+
+def publish_world(db: Session, world: World) -> World:
+    world.published = True
+    world.published_at = utcnow()
+    db.flush()
+    return world
+
+
+def unpublish_world(db: Session, world: World) -> World:
+    """Comes down; the date it was last out stays, same reason as everywhere else."""
+    world.published = False
+    db.flush()
+    return world
+
+
+def browse_worlds(
+    db: Session,
+    *,
+    viewer_id: int | None = None,
+    tag: str | None = None,
+    q: str | None = None,
+    sort: str = "recent",
+    limit: int = 24,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    """The shelf of settings. A tile is a name, a line about the place and how
+    big the book behind it is.
+
+    `sort` offers `entries` where the story shelf offers `turns`, because that is
+    the column a world actually has: on a setting, "deepest" means "most lore",
+    and borrowing a three-entry stub expecting a campaign is the mistake a tile
+    should be able to warn you off.
+    """
+    count = _entry_count()
+    stmt = (
+        select(World, User.username, count.label("entries"))
+        .join(User, User.id == World.owner_id)
+        .where(World.published.is_(True), User.disabled.is_(False))
+    )
+    if tag:
+        stmt = stmt.where(cast(World.tags, String).ilike(f'%"{tag.strip()}"%'))
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(World.name.ilike(like) | World.description.ilike(like))
+    total = db.execute(
+        select(func.count()).select_from(stmt.subquery())
+    ).scalar_one()
+    order = {
+        "recent": World.published_at.desc(),
+        "entries": count.desc(),
+    }.get(sort, World.published_at.desc())
+    rows = db.execute(
+        stmt.order_by(order, World.id.desc()).limit(limit).offset(offset)
+    ).all()
+    items = [
+        {
+            "id": w.id,
+            "name": w.name,
+            "summary": w.description,
+            "tags": list(w.tags or []),
+            "creator": username,
+            "entries": int(entries or 0),
+            "published_at": w.published_at.isoformat() if w.published_at else None,
+            "mine": viewer_id is not None and w.owner_id == viewer_id,
+        }
+        for w, username, entries in rows
+    ]
+    return items, int(total)
+
+
+def _entry_order(entry: LoreEntry) -> tuple[int, int]:
+    return (entry.sort_order if entry.sort_order is not None else 100, entry.id)
+
+
+def shared_world_card(world: World) -> dict:
+    """The whole setting, for the person deciding whether to take it in.
+
+    Entries come back in the book's own order, and each keeps the three things
+    that make a lorebook behave like itself rather than like a pile of paragraphs:
+    its trigger words, whether it is always on, and whether it is on at all. An
+    entry the author left switched off travels switched off — that is their
+    decision about their own world, and a reader who wants it back can turn it on
+    in a copy. What would be lost by dropping it instead is the fact that the
+    book has one, which is information about the setting.
+
+    No `source_meta` anywhere, on the world or on the entries: fingerprints,
+    origin fields and the knobs Kai recorded but did not act on describe the file
+    the author downloaded. And no entry ids: they point at rows in somebody else's
+    library, which a reader has no claim on and no use for.
+    """
+    return {
+        "id": world.id,
+        "name": world.name,
+        "description": world.description,
+        "rules": world.rules,
+        "tech_level": world.tech_level,
+        "magic_level": world.magic_level,
+        "tags": list(world.tags or []),
+        "entries": [
+            {
+                "title": e.title,
+                "content": e.content,
+                "tags": list(e.tags or []),
+                "pinned": bool(e.pinned),
+                "keys": list(e.keys or []),
+                "constant": bool(e.constant),
+                "enabled": e.enabled is not False,
+                "sort_order": e.sort_order if e.sort_order is not None else 100,
+                "position": e.position,
+                "depth": e.depth,
+            }
+            for e in sorted(world.lore, key=_entry_order)
+        ],
+    }
+
+
+def world_copy_of(db: Session, source_id: int, owner_id: int) -> World | None:
+    """The reader's own copy of a shared setting, if they have one."""
+    return db.execute(
+        select(World)
+        .where(World.owner_id == owner_id, World.forked_from == source_id)
+        .order_by(World.id.asc())
+    ).scalars().first()
+
+
+def add_shared_world(db: Session, source: World, owner_id: int) -> tuple[World, bool]:
+    """A copy of a shared setting, entries and all, in the reader's library.
+
+    Entries are new rows, not moved ones: the author keeps their book and the
+    reader edits theirs, and a shared world whose entries could be switched off
+    from two places would be one argument away from a broken setting. JSON lists
+    are copied by value for the standing reason — one list written through two
+    rows is one list wearing two owners.
+
+    A world has no `source` column the way a character does, and this is not the
+    place to invent one: the pointer is the provenance, and it says the true
+    thing ("this came from that card") without claiming the reader imported a
+    file they never held. Their `source_meta` is therefore empty, and theirs to
+    fill if they later import a book into it.
+    """
+    existing = world_copy_of(db, source.id, owner_id)
+    if existing is not None:
+        return existing, True
+    world = World(
+        owner_id=owner_id,
+        forked_from=source.id,
+        name=source.name,
+        description=source.description,
+        rules=source.rules,
+        tech_level=source.tech_level,
+        magic_level=source.magic_level,
+        tags=list(source.tags or []),
+    )
+    db.add(world)
+    db.flush()
+    for entry in sorted(source.lore, key=_entry_order):
+        db.add(
+            LoreEntry(
+                world_id=world.id,
+                title=entry.title,
+                content=entry.content,
+                tags=list(entry.tags or []),
+                pinned=bool(entry.pinned),
+                keys=list(entry.keys or []),
+                constant=bool(entry.constant),
+                enabled=entry.enabled is not False,
+                sort_order=entry.sort_order if entry.sort_order is not None else 100,
+                position=entry.position,
+                depth=entry.depth,
+                source_meta=None,
+            )
+        )
+    db.flush()
+    return world, False
+
+
+def world_credit(db: Session, world: World) -> dict | None:
+    """Whose setting this was borrowed from, or None if it is entirely theirs."""
+    if not world.forked_from:
+        return None
+    row = db.execute(
+        select(World.name, User.username)
+        .join(User, User.id == World.owner_id)
+        .where(World.id == world.forked_from)
+    ).first()
+    if row is None:
+        return None
+    return {"world_id": world.forked_from, "name": row[0], "creator": row[1]}
+
+
+def world_facets(db: Session, limit: int = 12) -> list[dict]:
+    """The tags worth a chip on the world shelf — see `character_facets` for why
+    this counts in Python instead of asking SQLite to unnest a JSON array."""
+    counts: Counter[str] = Counter()
+    rows = db.execute(
+        select(World.tags)
+        .join(User, User.id == World.owner_id)
+        .where(World.published.is_(True), User.disabled.is_(False))
+    ).all()
+    for (raw,) in rows:
+        for value in raw or []:
+            tag = str(value).strip()
+            if tag:
+                counts[tag] += 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].lower()))
+    return [{"tag": tag, "count": count} for tag, count in ordered[:limit]]
