@@ -18,12 +18,26 @@
    * ask for their own pictures from the story screen; choosing the engine is
    * not a player's call because it decides where the machine spends its GPU and
    * what code that engine runs.
+   * The asset list is the same pair of questions side by side: what this
+   * engine's own folders hold, and what Kai's library holds. ComfyUI only ever
+   * reads the folders under its own root, so a LoRA filed in the library folder
+   * is real, listed, and unusable — and the one button next to it says which
+   * of the two it did ("linked", not "copied", because those differ by
+   * gigabytes) and whether the engine listed the file afterwards, which is a
+   * separate question from whether the write worked.
    */
 
   let engine = $state(null);
   let url = $state('');
   let note = $state('');
   let busy = $state(false);
+
+  let assets = $state(null);
+  let busyAsset = $state(''); // asset id currently being linked
+  let linkNote = $state('');
+  let fetchForm = $state({ kind: 'checkpoint', repo: '', file: '' });
+  let fetchJob = $state(null);
+  let fetchNote = $state('');
 
   let styles = $state([]);
   let shapes = $state([]);
@@ -36,15 +50,18 @@
   let verdict = $state('');
 
   const drawing = $derived(job !== null && job.status === 'running');
+  const fetching = $derived(fetchJob !== null && fetchJob.status === 'running');
 
   onMount(() => {
     read();
     presets();
     recent();
+    loadAssets();
     // The admin console has no live bus, and a render outlasts a patient
     // glance: ask on its own clock until it settles.
     const timer = setInterval(() => {
       if (job && job.status === 'running') follow();
+      if (fetchJob && fetchJob.status === 'running') followFetch();
     }, 2000);
     return () => clearInterval(timer);
   });
@@ -75,6 +92,65 @@
       jobs = (await api.pictureJobs()).jobs.slice(0, 6);
     } catch {
       /* no list is not worth a message over the engine's own */
+    }
+  }
+
+  async function loadAssets() {
+    try {
+      assets = await api.imageAssets();
+    } catch (e) {
+      linkNote = e instanceof ApiError ? e.message : 'Kai would not list the engine’s folders.';
+    }
+  }
+
+  async function linkAsset(asset, kind) {
+    busyAsset = asset.id;
+    linkNote = '';
+    try {
+      const res = await api.linkImageAsset(asset.id, kind.kind);
+      linkNote =
+        `${asset.display_name}: ${res.method === 'hardlink' ? 'linked' : 'copied'} into ${res.linked}` +
+        (res.visible
+          ? ' — the engine lists it.'
+          : ' — but the engine still does not list it. ComfyUI reads its folders at startup, so restart it before asking for a render.');
+      await loadAssets();
+    } catch (e) {
+      linkNote = e instanceof ApiError ? e.message : 'The file did not move.';
+    } finally {
+      busyAsset = '';
+    }
+  }
+
+  async function startFetch() {
+    fetchNote = '';
+    try {
+      const res = await api.fetchImageAsset({
+        kind: fetchForm.kind,
+        repo: fetchForm.repo.trim(),
+        file: fetchForm.file.trim()
+      });
+      fetchJob = res.job;
+      fetchNote = `Downloading into ${res.root}:${res.path}.`;
+    } catch (e) {
+      fetchNote = e instanceof ApiError ? e.message : 'The download was not accepted.';
+    }
+  }
+
+  async function followFetch() {
+    if (!fetchJob) return;
+    try {
+      // There is no single-job route; the download list is what Kai keeps.
+      const found = (await api.fetchJobs()).jobs.find((j) => j.id === fetchJob.id);
+      if (!found) return; // it left the list; the last line we printed stands
+      fetchJob = found;
+      if (fetchJob.status === 'complete') {
+        fetchNote = `${fetchJob.file} landed in ${fetchJob.root}:${fetchJob.path}.`;
+        loadAssets();
+      } else if (fetchJob.status === 'failed') {
+        fetchNote = fetchJob.error ?? 'The download failed.';
+      }
+    } catch {
+      /* keep the last number; the next tick asks again */
     }
   }
 
@@ -190,8 +266,8 @@
       {#if engine.checkpoints.length === 0}
         <p class="warn">
           Nothing to draw with: the loader sees no checkpoint. Put a
-          <code>.safetensors</code> in ComfyUI's <code>models/checkpoints</code>, then
-          check again.
+          <code>.safetensors</code> in ComfyUI's <code>models/checkpoints</code>, fetch one
+          below, or link a checkpoint Kai's library already holds.
         </p>
       {/if}
     {:else}
@@ -204,6 +280,135 @@
 
   {#if note}
     <p class="warn">{note}</p>
+  {/if}
+</section>
+
+<section>
+  <h2>What the engine can load</h2>
+  <p class="dim small">
+    ComfyUI reads the folders under its own root and nowhere else. These are the
+    two lists that matter, matched for you: what its loaders offer, and what
+    Kai's library already holds.
+  </p>
+
+  {#if assets}
+    {#if !assets.connected}
+      <p class="warn small">{assets.error ?? 'The engine is not answering.'}</p>
+      <p class="dim tiny">
+        The library side is still true while it is off — including the part that
+        explains why the next render would fail.
+      </p>
+    {/if}
+
+    <div class="kinds">
+      {#each assets.kinds as k (k.kind)}
+        <div class="kind">
+          <div class="khead">
+            <b>{k.label}</b>
+            <span class="dim tiny">
+              {k.visible_count} loadable · {k.held.length} held · {k.folder}
+              {#if k.read_from}· via {k.read_from}{/if}
+            </span>
+          </div>
+          <p class="dim tiny note">
+            {k.note}{#if k.caveat} · {k.caveat}{/if}
+          </p>
+
+          {#if k.visible.length}
+            <ul class="names">
+              {#each k.visible as name (name)}
+                <li>{name}</li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="dim tiny">
+              {assets.connected ? 'The engine lists none.' : 'Not asked: the engine is off.'}
+            </p>
+          {/if}
+
+          {#each k.held as a (a.id)}
+            <div class="row">
+              <span class="nm" title={a.locations.map((l) => l.ref).join(' · ')}>{a.display_name}</span>
+              {#if a.visible}
+                <span class="badge good">loadable as {a.matched_name}</span>
+              {:else if a.missing_everywhere}
+                <span class="badge bad">no bytes anywhere</span>
+              {:else if a.in_engine_folder}
+                <span class="badge">in {k.folder}, not listed</span>
+              {:else}
+                <span class="badge">{a.locations[0]?.root}:{a.locations[0]?.rel}</span>
+              {/if}
+              {#if a.linkable}
+                <button class="tiny" disabled={busyAsset !== ''} onclick={() => linkAsset(a, k)}>
+                  {busyAsset === a.id ? 'Linking…' : `Link into ${k.folder}`}
+                </button>
+              {/if}
+            </div>
+          {/each}
+
+          {#if k.unopened.length}
+            <p class="warn tiny">
+              {k.unopened.join(', ')} {k.unopened.length === 1 ? 'is' : 'are'} in the folder but not
+              listed. ComfyUI reads its folders when it starts, so it needs a restart.
+            </p>
+          {/if}
+          {#if k.uncatalogued.length}
+            <p class="dim tiny">
+              The engine has these and the library has no record of them:
+              {k.uncatalogued.join(', ')}. A scan on the Models page gives them a licence, a
+              checksum and a size.
+            </p>
+          {/if}
+        </div>
+      {/each}
+    </div>
+
+    {#if linkNote}
+      <p class="dim small">{linkNote}</p>
+    {/if}
+
+    <div class="fetch">
+      <div class="line">
+        <select bind:value={fetchForm.kind} aria-label="kind">
+          {#each assets.kinds as k (k.kind)}
+            <option value={k.kind}>{k.label}</option>
+          {/each}
+        </select>
+        <input type="text" bind:value={fetchForm.repo} placeholder="repo, like Comfy-Org/stable-diffusion-1.5" />
+        <input type="text" bind:value={fetchForm.file} placeholder="file inside it" />
+        <button class="primary" disabled={fetching || !fetchForm.repo.trim() || !fetchForm.file.trim()} onclick={startFetch}>
+          {fetching ? 'Downloading…' : 'Fetch from Hugging Face'}
+        </button>
+      </div>
+      <p class="dim tiny">
+        It lands in the engine's own folder — {assets.engine_root}:{(assets.kinds.find((k) => k.kind === fetchForm.kind)?.folder) ?? 'models'}
+        — not in the library folder, because the engine cannot read the library folder.
+      </p>
+      {#if fetchJob}
+        <p class="dim tiny">
+          {fetchJob.status}
+          {#if fetchJob.pct != null}· {fetchJob.pct}%{/if}
+          {#if fetchJob.total_bytes}· {gib(fetchJob.done_bytes)} of {gib(fetchJob.total_bytes)}{/if}
+        </p>
+      {/if}
+      {#if fetchNote}
+        <p class="dim small">{fetchNote}</p>
+      {/if}
+    </div>
+
+    {#if assets.unpickable.length}
+      <p class="warn small">
+        {assets.unpickable.length} file
+        {assets.unpickable.length === 1 ? '' : 's'} Kai can see but will not open:
+        {#each assets.unpickable as p (p.id)}
+          {p.display_name} ({gib(p.size_bytes)}) · {p.locations[0]}{p.locations.length > 1 ? ` +${p.locations.length - 1} more` : ''}. 
+        {/each}
+        A <code>.ckpt</code> is a pickle: it runs code when loaded, so its contents are never listed
+        and it is never loaded on your behalf.
+      </p>
+    {/if}
+  {:else}
+    <p class="dim small">Kai has not listed the engine's folders yet.</p>
   {/if}
 </section>
 
@@ -394,5 +599,76 @@
     padding: 8px 10px;
     font-size: 0.76rem;
     font-family: ui-monospace, monospace;
+  }
+  .kinds {
+    display: grid;
+    gap: 12px;
+    margin-top: 10px;
+  }
+  .kind {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+  }
+  .khead {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    font-size: 0.85rem;
+  }
+  .note {
+    margin: 2px 0 0;
+  }
+  .names {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    display: flex;
+    gap: 4px 12px;
+    flex-wrap: wrap;
+    font-size: 0.76rem;
+    color: var(--text-dim);
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    margin-top: 5px;
+    font-size: 0.78rem;
+    min-width: 0;
+  }
+  .nm {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 40%;
+  }
+  .badge {
+    font-size: 0.68rem;
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 7px;
+    white-space: nowrap;
+  }
+  .badge.good {
+    color: var(--ok);
+    border-color: var(--ok);
+  }
+  .badge.bad {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+  button.tiny {
+    font-size: 0.7rem;
+    padding: 3px 8px;
+  }
+  .fetch {
+    margin-top: 12px;
+  }
+  .fetch input[type='text'] {
+    flex: 1;
+    min-width: 140px;
   }
 </style>

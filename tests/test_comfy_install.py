@@ -33,29 +33,6 @@ from app.runtime.comfyinstall import (
 DEAD_PID = 999_999
 
 
-@pytest.fixture()
-def player_client(bootstrapped_client):
-    """Somebody on the same server who did not install it."""
-    from fastapi.testclient import TestClient
-
-    admin = bootstrapped_client
-    res = admin.post(
-        "/api/v1/users",
-        headers={"Authorization": f"Bearer {admin.admin_token}"},
-        json={"username": "viewer", "password": "passw0rld2", "role": "player"},
-    )
-    assert res.status_code == 201, res.text
-    with TestClient(admin.app) as player:
-        login = player.post(
-            "/api/v1/auth/login",
-            json={"username": "viewer", "password": "passw0rld2", "issue_token": True},
-        )
-        assert login.status_code == 200, login.text
-        player.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
-        yield player
-
-
-
 class FakeEngine:
     """The bit of ComfyEngine the installer touches: an address and an answer."""
 

@@ -64,3 +64,23 @@ def bootstrapped_client(client):
     token = bootstrap(client)
     client.admin_token = token  # type: ignore[attr-defined]
     return client
+
+
+@pytest.fixture()
+def player_client(bootstrapped_client):
+    """Somebody else on the same server, with their own login and no admin rights."""
+    admin = bootstrapped_client
+    res = admin.post(
+        "/api/v1/users",
+        headers={"Authorization": f"Bearer {admin.admin_token}"},
+        json={"username": "viewer", "password": "passw0rld2", "role": "player"},
+    )
+    assert res.status_code == 201, res.text
+    with TestClient(admin.app) as player:
+        login = player.post(
+            "/api/v1/auth/login",
+            json={"username": "viewer", "password": "passw0rld2", "issue_token": True},
+        )
+        assert login.status_code == 200, login.text
+        player.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
+        yield player

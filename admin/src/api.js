@@ -136,6 +136,20 @@ export const api = {
   pictureJobs: () => req('/api/v1/images/jobs'),
 
   /**
+   * Picture assets: the engine's folders next to the library's records.
+   *
+   * `link` writes into the ComfyUI root and answers `hardlink` or `copy`,
+   * which differ by gigabytes; it also says whether the engine listed the file
+   * afterwards, which is not the same question as whether the write worked.
+   * There is no delete here on purpose — deletion belongs on Models, where the
+   * other copies and the licence are visible.
+   */
+  imageAssets: () => req('/api/v1/images/assets'),
+  linkImageAsset: (asset_id, kind) =>
+    req('/api/v1/images/assets/link', { method: 'POST', body: { asset_id, kind } }),
+  fetchImageAsset: (body) => req('/api/v1/images/assets/fetch', { method: 'POST', body }),
+
+  /**
    * A picture behind a storage ref, as an object URL.
    *
    * `/api/v1/media` answers a session or a bearer token, not a bare path, so

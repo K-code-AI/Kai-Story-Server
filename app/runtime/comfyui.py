@@ -365,6 +365,31 @@ class ComfyClient:
             return []
         return [str(name) for name in choices if name]
 
+    @staticmethod
+    def combo(info: dict[str, Any], loaders: tuple[tuple[str, str], ...]) -> tuple[list[str], str | None]:
+        """The file list a loader node offers, and which node it came from.
+
+        Node spellings move between ComfyUI versions and custom nodes replace
+        them outright, so a kind is a list of places to look rather than one
+        name. Which node answered is reported with the list: when the page says
+        an engine has no LoRAs, the person can tell whether that is the folder
+        or a loader we do not know the name of yet.
+        """
+        for node_name, input_name in loaders:
+            node = info.get(node_name)
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("input") if isinstance(node.get("input"), dict) else {}
+            # Combos live under `required`; a custom loader that made the input
+            # optional puts the same list under `optional`.
+            spec = (inputs.get("required") or {}).get(input_name) or (
+                inputs.get("optional") or {}
+            ).get(input_name)
+            choices = spec[0] if isinstance(spec, list) and spec and isinstance(spec[0], list) else spec
+            if isinstance(choices, list):
+                return [str(name) for name in choices if name], node_name
+        return [], None
+
     # -- workflows ----------------------------------------------------------
 
     def validate(self, workflow: dict[str, Any], *, refresh: bool = False) -> list[str]:

@@ -15,6 +15,12 @@ story systems, memory, data and administration. See `../BUILD_PLAN.md`.
   `PUT /api/v1/system/storage`, `POST /api/v1/setup/admin`, `POST /api/v1/setup/complete`, and
   step 5's three doors under `/api/v1/setup/comfyui` — `GET` status, `POST install|cancel|skip|
   connect|checkpoint|start|stop|repair`
+- Picture assets (admin only): `GET /api/v1/images/assets` — per kind, what the engine's own
+  loader nodes offer next to what the catalogue holds — plus `POST /api/v1/images/assets/link`
+  (hardlink known bytes into `comfyui:models/<folder>`, reporting `hardlink` or `copy`) and
+  `POST /api/v1/images/assets/fetch`. Both write under `comfyui:` because it is the only root
+  the engine reads; there is no delete here — deletion belongs to `/api/v1/library`, where the
+  other copies and the licence are visible.
 - Realtime: `WS /ws?token=…&last_seq=…` (durable events, resume-by-seq)
 
 Env (all `KAI_`-prefixed): `KAI_HOME` (default `~/.kai-story`), `KAI_HOST`, `KAI_PORT`.

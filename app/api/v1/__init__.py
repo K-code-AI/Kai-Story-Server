@@ -9,6 +9,7 @@ from app.api.v1 import (
     characters,
     events,
     images,
+    images_assets,
     library,
     media,
     memories,
@@ -44,5 +45,7 @@ api_router.include_router(runtime.router)
 api_router.include_router(media.router)
 # Players draw, admins decide which engine draws — see the module docstring.
 api_router.include_router(images.router)
+# Checkpoints / LoRAs / VAEs: the engine's folders, reconciled with the library.
+api_router.include_router(images_assets.router)
 # Admin-only: the model catalogue describes this machine's filesystem.
 api_router.include_router(library.router)
