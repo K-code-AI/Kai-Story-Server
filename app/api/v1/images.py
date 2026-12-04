@@ -160,18 +160,24 @@ def auto_plan(story_id: int, user: CurrentUser, db: Db, request: Request) -> dic
     where it came from — and the question a player actually asks is the other
     one, why the slot is still empty. So the decision is readable, with the
     words Kai would send, before any GPU is involved. Nothing here starts one.
+
+    The flat fields are about the one slot Kai would pick; `scene` carries the
+    scene's own verdict, because an empty background and an empty cover are two
+    different silences and the page above the prose quotes only the first.
     """
     _get_visible_story(db, user, story_id)
     decision = auto_art.plan(request.app, db, story_id)
     ask = decision["ask"]
     return {
         "story_id": story_id,
+        "slot": decision["slot"],
         "scene_id": decision["scene_id"],
-        "will_draw": ask is not None,
+        "will_draw": decision["will_draw"],
         "reason": decision["reason"],
         "message": decision["message"],
         "prompt": ask.prompt if ask is not None else None,
         "job": decision["job"],
+        "scene": decision["scene"],
     }
 
 

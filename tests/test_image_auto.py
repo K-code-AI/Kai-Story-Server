@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.db.models import Scene
+from app.db.models import Character, Scene, Story
 from app.images import auto
 from app.images.jobs import slot_job_id
 from app.runtime.comfyui import ComfyError
@@ -145,8 +145,12 @@ def reply(narrative="The tide is out. Gulls turn the mud over.", choices=("Wade 
     return json.dumps({"narrative": narrative, "choices": list(choices), "changes": []})
 
 
-def new_story(c, title="Salt and Cinder"):
-    res = c.post("/api/v1/stories", headers=h(c), json={"title": title, "premise": "P"})
+def new_story(c, title="Salt and Cinder", premise="P", character_id=None):
+    res = c.post(
+        "/api/v1/stories",
+        headers=h(c),
+        json={"title": title, "premise": premise, "character_id": character_id},
+    )
     assert res.status_code == 201, res.text
     return res.json()["story"]["id"]
 
@@ -177,12 +181,26 @@ def scenes_of(c, story_id):
     return [s for chapter in res.json()["chapters"] for s in chapter["scenes"]]
 
 
-def patch_scene(app, scene_id, **fields):
+def patch_row(app, model, row_id, **fields):
+    """Set a row's own slots by hand — a cover somebody uploaded, a face that exists.
+
+    The automatic path only ever *fills* these, so a test that wants one full has
+    to write it. It is also the honest way to say "this picture was asked for":
+    the column Kai writes is the column Kai checks.
+    """
     with app.state.session_factory() as db:
-        row = db.get(Scene, scene_id)
+        row = db.get(model, row_id)
         for key, value in fields.items():
             setattr(row, key, value)
         db.commit()
+
+
+def patch_scene(app, scene_id, **fields):
+    patch_row(app, Scene, scene_id, **fields)
+
+
+def patch_story(app, story_id, **fields):
+    patch_row(app, Story, story_id, **fields)
 
 
 def decision(c, story_id):
@@ -246,8 +264,10 @@ def test_a_story_between_scenes_is_not_a_reason_to_invent_one(admin):
     with wired(admin) as jobs:
         asyncio.run(auto.art_after_turn(admin.app, story))
         found = decision(admin, story)
-    assert jobs.asks == []
-    assert found["reason"] == "no_scene"
+    # The shelf still wants its picture; what art will not do is invent a scene
+    # to have somewhere to put one.
+    assert [subject for _, subject in jobs.asks] == [{"slot": "cover", "story_id": story}]
+    assert found["scene"]["reason"] == "no_scene"
     assert len(scenes_of(admin, story)) == before, "art does not get to open beats"
 
 
@@ -281,12 +301,14 @@ def test_a_scene_that_already_has_a_picture_is_left_alone(admin):
     play(admin, story)
     patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
                 background_ref="data:kai/art/earlier.png")
+    patch_story(admin.app, story, cover_image="data:kai/art/cover.png")
     with wired(admin) as jobs:
         play(admin, story, action="And now?")
         assert settled(admin)
         found = decision(admin, story)
     assert jobs.asks == []
     assert found["reason"] == "already_drawn"
+    assert found["scene"]["reason"] == "already_drawn"
 
 
 def test_one_scene_is_one_render_even_across_turns(admin):
@@ -419,3 +441,166 @@ def test_nobody_draws_for_a_story_that_is_not_theirs(admin, player_client):
     missing = admin.get("/api/v1/images/auto?story_id=424242", headers=h(admin))
     assert missing.status_code == 404
     assert code(missing) == "story_not_found"
+
+
+# ------------------------------------------------- the shelf and the cast list
+
+def make_character(c, name="Ilse Marren", appearance="Red braids, a burn across the jaw",
+                   summary="A lighthouse keeper who does not sleep"):
+    res = c.post(
+        "/api/v1/characters",
+        headers=h(c),
+        json={"name": name, "appearance": appearance, "summary": summary},
+    )
+    assert res.status_code == 201, res.text
+    return res.json()["id"]
+
+
+def test_the_three_empty_slots_are_filled_one_turn_at_a_time(admin):
+    """A story left alone draws itself a page, a shelf and a face, in that order.
+
+    One render per finished turn is the whole budget. It is what keeps an idle
+    evening from turning into three queue-ups at once, and it is slow enough that
+    nobody watches a spinner: by the time a player notices the beach is blank,
+    the blank is already on its way to being filled.
+
+    The `patch_*` calls stand in for the render finishing — the stub engine
+    records what was asked and does not come back with a file, so the slots are
+    filled by hand the way `attach` would fill them.
+    """
+    character = make_character(admin)
+    story = new_story(admin, character_id=character)
+    play(admin, story)
+
+    with wired(admin) as jobs:
+        def turn(action):
+            before = len(jobs.asks)
+            play(admin, story, action=action)
+            assert settled(admin)
+            return [subject["slot"] for _, subject in jobs.asks[before:]]
+
+        assert turn("And now?") == ["scene"]
+        patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
+                    background_ref="data:kai/art/bg.png")
+        assert turn("And then?") == ["cover"]
+        patch_story(admin.app, story, cover_image="data:kai/art/cover.png")
+        assert turn("And after that?") == ["portrait"]
+        patch_row(admin.app, Character, character, portrait_ref="data:kai/art/hers.png")
+        assert turn("Fine.") == []
+
+
+def test_a_cover_is_drawn_from_what_the_story_is(admin):
+    """A shelf tile shows the story, not whatever was happening on turn nine.
+
+    The premise and the genre are what a person typed when they chose this
+    evening; the newest narration changes every minute and would repaint the
+    library every time the plot turned.
+    """
+    story = new_story(admin, title="Salt and Cinder", premise="A drowned town keeps its receipts")
+    patch_story(admin.app, story, genre="nautical horror", tone="wet, patient")
+    play(admin, story, narrative="The tide is out. Gulls turn the mud over.")
+    patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
+                background_ref="data:kai/art/bg.png")
+    with wired(admin) as jobs:
+        asyncio.run(auto.art_after_turn(admin.app, story))
+    ask = next(a for a, s in jobs.asks if s["slot"] == "cover")
+    assert ask.shape == "cover"
+    assert "Salt and Cinder" in ask.prompt
+    assert "nautical horror" in ask.prompt and "wet, patient" in ask.prompt
+    assert "A drowned town keeps its receipts" in ask.prompt
+    assert "Gulls" not in ask.prompt, "a cover is not the last sentence"
+
+
+def test_the_face_the_story_was_started_with_gets_a_portrait(admin):
+    story = new_story(admin, character_id=make_character(admin))
+    play(admin, story)
+    patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
+                background_ref="data:kai/art/bg.png")
+    patch_story(admin.app, story, cover_image="data:kai/art/cover.png")
+    with wired(admin) as jobs:
+        play(admin, story, action="And now?")
+        assert settled(admin)
+        found = decision(admin, story)
+    ask, subject = jobs.asks[-1]
+    assert subject == {"slot": "portrait", "character_id": subject["character_id"],
+                       "story_id": story}
+    assert ask.shape == "portrait"
+    assert "Ilse Marren" in ask.prompt
+    assert "Red braids, a burn across the jaw" in ask.prompt
+    # The scene keeps its own answer: a portrait winning the turn says nothing
+    # about the picture above the prose, which is already there.
+    assert found["slot"] == "portrait"
+    assert found["scene"]["reason"] == "already_drawn"
+
+
+def test_a_story_with_no_character_of_its_own_stops_at_the_cover(admin):
+    """Nobody was cast, so nobody gets drawn, and Kai does not invent a face."""
+    story = new_story(admin)
+    play(admin, story)
+    patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
+                background_ref="data:kai/art/bg.png")
+    patch_story(admin.app, story, cover_image="data:kai/art/cover.png")
+    with wired(admin) as jobs:
+        play(admin, story, action="And now?")
+        assert settled(admin)
+        found = decision(admin, story)
+    assert jobs.asks == []
+    assert found["will_draw"] is False
+    # The answer is still about the scene, because that is where it was asked.
+    assert found["slot"] == "scene"
+    assert found["reason"] == "already_drawn"
+
+
+def test_a_face_that_already_has_a_portrait_is_left_alone(admin):
+    """Whatever the person chose — a card's own PNG, a hand-drawn one — stays."""
+    character = make_character(admin)
+    patch_row(admin.app, Character, character, portrait_ref="data:kai/art/hers.png")
+    story = new_story(admin, character_id=character)
+    play(admin, story)
+    patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
+                background_ref="data:kai/art/bg.png")
+    patch_story(admin.app, story, cover_image="data:kai/art/cover.png")
+    with wired(admin) as jobs:
+        play(admin, story, action="And now?")
+        assert settled(admin)
+    assert jobs.asks == []
+
+
+def test_a_failed_cover_is_not_chased_every_turn(admin):
+    """The scene is fine; it is the cover that died, and only the cover gives up."""
+    story = new_story(admin)
+    play(admin, story)
+    patch_scene(admin.app, scenes_of(admin, story)[0]["id"],
+                background_ref="data:kai/art/bg.png")
+    cover = slot_job_id({"slot": "cover", "story_id": story})
+    with wired(admin, jobs=Recorder(previous={cover: "failed"})) as jobs:
+        play(admin, story, action="And now?")
+        assert settled(admin)
+        found = decision(admin, story)
+    assert jobs.asks == []
+    assert found["reason"] == "last_failed"
+    assert found["slot"] == "cover"
+    assert "CUDA out of memory" in found["message"]
+
+
+def test_the_page_hears_about_the_cover_and_sees_the_scene_separately(admin):
+    """Two questions, one response: what would be drawn, and why this slot is blank."""
+    story = new_story(admin)
+    play(admin, story)
+    scene = scenes_of(admin, story)[0]["id"]
+    patch_scene(admin.app, scene, background_ref="data:kai/art/bg.png")
+    with wired(admin):
+        res = admin.get("/api/v1/images/auto", params={"story_id": story}, headers=h(admin))
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["will_draw"] is True and body["slot"] == "cover"
+    # A cover belongs to no scene, so the flat answer has no scene in it — and
+    # the scene's own answer is the only place that number appears now.
+    assert body["scene_id"] is None
+    assert body["scene"] == {
+        "scene_id": scene,
+        "job": None,
+        "reason": "already_drawn",
+        "message": None,
+        "will_draw": False,
+    }
