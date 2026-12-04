@@ -107,7 +107,11 @@ def confirm_import(
     body: CardConfirmIn, user: CurrentUser, db: Db, request: Request
 ) -> dict:
     """Turn a previewed card into a library character."""
-    entry = _pending.pop(body.token, None)
+    # Peek, do not take. Popping here would mean a wrong guess at a token — and
+    # tokens are guessable-nothing only if nobody tries — destroys a preview that
+    # belonged to somebody else, and a duplicate refusal below would destroy the
+    # very token "import it anyway" is about to come back with.
+    entry = _pending.get(body.token)
     if entry is None or entry.expires < time.monotonic():
         raise not_found("import_expired", "That preview expired. Send the file again.")
     if user.role != "admin" and entry.owner_id != user.id:
