@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.auth.deps import CurrentUser, Db
 from app.core.errors import forbidden, not_found
 from app.db.models import Story, StoryTurn
-from app.story import scenes
+from app.story import discovery, scenes
 from app.story.engine import play_turn
 
 router = APIRouter(prefix="/stories", tags=["stories"])
@@ -88,6 +88,10 @@ def _story_out(
         "tags": list(s.tags or []),
         "cover_image": s.cover_image,
         "auto_art": bool(s.auto_art),
+        # Not a boolean a player can guess at: a shelf tile that is quietly
+        # shared is a privacy bug wearing a library feature.
+        "published": bool(s.published),
+        "published_at": s.published_at.isoformat() if s.published_at else None,
         "status": s.status,
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
@@ -186,6 +190,10 @@ def get_story(story_id: int, user: CurrentUser, db: Db) -> dict:
     return {
         "story": _story_out(story, progress=scenes.progress(db, story_id)),
         "turns": [_turn_out(t) for t in turns],
+        # Whose telling this branched from, when it did. Read here rather than
+        # on the shelf because this is the screen where it is worth a line, and
+        # a list of eighty tiles is not worth eighty lookups.
+        "origin": discovery.credit(db, story),
     }
 
 
@@ -227,3 +235,35 @@ def archive_story(story_id: int, user: CurrentUser, db: Db) -> dict:
     story.status = "archived"
     db.commit()
     return {"ok": True, "status": "archived"}
+
+
+@router.post("/{story_id}/publish")
+def publish_story(story_id: int, user: CurrentUser, db: Db) -> dict:
+    """Put this story's card on the shelf every other account can browse.
+
+    What leaves the house is the card — title, premise, genre, tags, cover, the
+    author's username — and the answer says so out loud, because a button that
+    shares things should not make the person pressing it remember a spec. The
+    turns stay home: they were written to one player, not to an audience.
+    """
+    story = _get_visible_story(db, user, story_id)
+    if story.status != "open":
+        raise forbidden(
+            "story_archived",
+            "This story is put away, not finished — share one you are still playing.",
+        )
+    discovery.publish(db, story)
+    db.commit()
+    db.refresh(story)
+    return {**_story_out(story), "message": discovery.SHARED_WORDS}
+
+
+@router.delete("/{story_id}/publish")
+def unpublish_story(story_id: int, user: CurrentUser, db: Db) -> dict:
+    """Take the card down. Twice in a row is not an error: the second tap means
+    the same thing as the first, which is that nobody new finds it here."""
+    story = _get_visible_story(db, user, story_id)
+    discovery.unpublish(db, story)
+    db.commit()
+    db.refresh(story)
+    return {**_story_out(story), "message": "Taken down. Only you can find it now."}

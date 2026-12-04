@@ -210,6 +210,18 @@ class Story(Base):
     # story: see migration 0010 for why a story played before this column
     # existed keeps getting its pictures.
     auto_art: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Sharing is a decision, not a side effect of writing: no story is visible
+    # to another account until its author says so. `published_at` is kept when
+    # a story is unshared, so the shelf can still say *when* it was out there.
+    published: Mapped[bool] = mapped_column(Boolean, default=False)
+    published_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    # A fork is a descendant, not a window: it records whose telling it branched
+    # from so the screen can say so, and reaches no further than that id.
+    forked_from: Mapped[int | None] = mapped_column(
+        ForeignKey("stories.id", ondelete="SET NULL"), default=None, index=True
+    )
     status: Mapped[str] = mapped_column(String(16), default="open")  # open|archived
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(

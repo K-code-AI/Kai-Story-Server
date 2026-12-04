@@ -7,6 +7,7 @@ from app.api.v1 import (
     auth,
     cards,
     characters,
+    discover,
     events,
     images,
     images_assets,
@@ -32,6 +33,9 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(events.router)
 api_router.include_router(stories.router)
+# The shelf other accounts browse. Separate from /stories on purpose: a reader
+# has no claim on a story here, only on the card.
+api_router.include_router(discover.router)
 api_router.include_router(scenes.router)
 api_router.include_router(state.router)
 api_router.include_router(memories.router)

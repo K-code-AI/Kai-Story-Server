@@ -35,6 +35,10 @@ OPENAPI_TAGS = [
     {"name": "auth", "description": "Login, sessions, bearer tokens"},
     {"name": "users", "description": "User administration"},
     {"name": "stories", "description": "Story browsing/playing (M2)"},
+    {
+        "name": "discover",
+        "description": "The shelf: shared story cards, and starting your own telling of one",
+    },
     {"name": "events", "description": "Durable event log (WS replay fallback)"},
     {"name": "ws", "description": "Realtime stream"},
 ]
