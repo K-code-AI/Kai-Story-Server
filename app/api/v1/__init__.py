@@ -14,6 +14,7 @@ from app.api.v1 import (
     library,
     media,
     memories,
+    migration,
     runtime,
     scenes,
     state,
@@ -43,6 +44,9 @@ api_router.include_router(worlds.router)
 # Before characters: /characters/import must not be read as an id.
 api_router.include_router(cards.router)
 api_router.include_router(characters.router)
+# A folder of cards and books at once — see the module docstring for why this is
+# not bolted onto either single-file importer.
+api_router.include_router(migration.router)
 api_router.include_router(ai.router)
 api_router.include_router(runtime.router)
 # Any logged-in player: portraits and covers belong to the stories they read.

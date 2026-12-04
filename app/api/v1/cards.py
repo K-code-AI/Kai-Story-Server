@@ -128,7 +128,7 @@ def confirm_import(
     _pending.pop(body.token, None)
 
     fields = cards.character_fields(entry.doc)
-    portrait = _store_portrait(request, entry, fields["name"])
+    portrait = _store_portrait(request, entry.image, fields["name"])
     character = Character(
         owner_id=entry.owner_id if user.role == "admin" else user.id,
         **fields,
@@ -259,9 +259,13 @@ def _find_duplicate(db, user, fingerprint: str) -> Character | None:
     return None
 
 
-def _store_portrait(request: Request, entry: _Pending, name: str) -> str | None:
-    """Keep the picture that came with the card, so export can reuse it."""
-    image = entry.image if entry.image is not None else cards.placeholder_png(name)
+def _store_portrait(request: Request, image: bytes | None, name: str) -> str | None:
+    """Keep the picture that came with the card, so export can reuse it.
+
+    Takes the bytes and not the pending preview, because a folder import has
+    the same picture and no reason to look like a single-file preview.
+    """
+    image = image if image is not None else cards.placeholder_png(name)
     digest = hashlib.sha256(image).hexdigest()[:16]
     ref = f"data:cards/{digest}.png"
     try:
