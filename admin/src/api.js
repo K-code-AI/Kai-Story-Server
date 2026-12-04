@@ -108,5 +108,36 @@ export const api = {
   fetchJobs: () => req('/api/v1/library/jobs'),
   cancelFetch: (id) => req(`/api/v1/library/jobs/${id}`, { method: 'DELETE' }),
 
-  events: (afterSeq) => req(`/api/v1/events?after_seq=${afterSeq}`)
+  events: (afterSeq) => req(`/api/v1/events?after_seq=${afterSeq}`),
+
+  // images — the engine, the asks, and where the pictures landed
+  imageEngine: () => req('/api/v1/images/engine'),
+  setImageEngine: (base_url) => req('/api/v1/images/engine', { method: 'PUT', body: { base_url } }),
+  testImageEngine: () => req('/api/v1/images/engine/test', { method: 'POST' }),
+  imagePresets: () => req('/api/v1/images/presets'),
+  validateWorkflow: (workflow) =>
+    req('/api/v1/images/workflow/validate', { method: 'POST', body: { workflow } }),
+  generatePicture: (body) => req('/api/v1/images/generate', { method: 'POST', body }),
+  pictureJob: (id) => req(`/api/v1/images/jobs/${encodeURIComponent(id)}`),
+  cancelPictureJob: (id) =>
+    req(`/api/v1/images/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  pictureJobs: () => req('/api/v1/images/jobs'),
+
+  /**
+   * A picture behind a storage ref, as an object URL.
+   *
+   * `/api/v1/media` answers a session or a bearer token, not a bare path, so
+   * the bytes come through here and the tag is handed a blob — an image URL
+   * that works with no credentials is a URL that also works in somebody
+   * else's browser history.
+   */
+  mediaBlobUrl: async (ref) => {
+    const res = await fetch(`/api/v1/media?${new URLSearchParams({ ref }).toString()}`, {
+      credentials: 'same-origin'
+    });
+    if (!res.ok) {
+      throw new ApiError('media_unreadable', 'The picture would not load', res.status);
+    }
+    return URL.createObjectURL(await res.blob());
+  }
 };
