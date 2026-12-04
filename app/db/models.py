@@ -435,8 +435,29 @@ class Character(Base):
     stats: Mapped[Any] = mapped_column(JSON, default=dict)
     portrait_ref: Mapped[str | None] = mapped_column(String(500), default=None)
     tags: Mapped[Any] = mapped_column(JSON, default=list)
-    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual|card_v2|card_v3|json
+    # Where this row came from: typed here, or the kind of file it was read
+    # out of, or `shared` — copied off the shelf from somebody else's card.
+    source: Mapped[str] = mapped_column(
+        String(16), default="manual"
+    )  # manual|card_v2|card_v3|json|shared
     source_meta: Mapped[Any] = mapped_column(JSON, default=dict)
+    # The shelf. A character is shareable the way a story is not: the row *is*
+    # the card, so publishing it shares what she is made of and holds back only
+    # the provenance above. Unsharing keeps the date, because *when* a card was
+    # out there is a fact and "never shared" would be a lie about it.
+    published: Mapped[bool] = mapped_column(Boolean, default=False)
+    published_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    # Credit for the card this one was copied from, no further: a borrowed
+    # character is a new row somebody else owns and edits.
+    forked_from: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "characters.id", name="fk_characters_forked_from", ondelete="SET NULL"
+        ),
+        default=None,
+        index=True,
+    )
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
