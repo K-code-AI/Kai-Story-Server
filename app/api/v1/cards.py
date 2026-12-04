@@ -115,10 +115,13 @@ def confirm_import(
 
     duplicate = _find_duplicate(db, user, entry.fingerprint)
     if duplicate is not None and not body.force:
+        # The preview survives this answer on purpose: "import it anyway" is the
+        # same token, and a person should not have to re-upload a file to say yes.
         raise conflict(
             "duplicate_character",
             f"'{duplicate.name}' from this exact card is already in the library",
         )
+    _pending.pop(body.token, None)
 
     fields = cards.character_fields(entry.doc)
     portrait = _store_portrait(request, entry, fields["name"])

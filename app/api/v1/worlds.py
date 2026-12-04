@@ -2,18 +2,33 @@
 
 Visibility mirrors stories: owners manage their own worlds, admins see all.
 Lore travels with the world (cascaded) and is budgeted into context by the
-engine (pinned entries first), never dumped whole.
+engine (pinned and standing entries first, then a keyed entry whose word is in
+the scene), never dumped whole.
+
+An imported lorebook goes through the same two calls as a character card:
+`POST /worlds/import` reads the file and says what it holds — including which
+knobs Kai will not act on — and `POST /worlds/import/confirm` is the moment a
+person agrees. A 300-entry book is somebody else's writing, and the alternative
+is a world full of rules the player never read.
 """
 
 from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import time
+from dataclasses import dataclass
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.api.v1.cards import _decode_b64
 from app.auth.deps import CurrentUser, Db
-from app.core.errors import forbidden, not_found
+from app.core.errors import ApiError, conflict, forbidden, not_found
 from app.db.models import LoreEntry, World
+from app.io_adapters import lorebooks
 
 router = APIRouter(prefix="/worlds", tags=["worlds"])
 
@@ -32,6 +47,13 @@ class LoreIn(BaseModel):
     content: str = Field(default="", max_length=20000)
     tags: list[str] = Field(default_factory=list, max_length=20)
     pinned: bool = False
+    # The words that put this entry in front of Kai. Empty means background:
+    # it travels whenever there is room, which is what an entry meant before
+    # keys existed, and every hand-written entry still reads that way.
+    keys: list[str] = Field(default_factory=list, max_length=40)
+    constant: bool = False
+    enabled: bool = True
+    sort_order: int = Field(default=100, ge=-1000, le=10_000)
 
 
 def _get_visible_world(db, user, world_id: int) -> World:
@@ -44,12 +66,24 @@ def _get_visible_world(db, user, world_id: int) -> World:
 
 
 def _lore_out(e: LoreEntry) -> dict:
+    meta = e.source_meta if isinstance(e.source_meta, dict) else {}
     return {
         "id": e.id,
         "title": e.title,
         "content": e.content,
         "tags": e.tags or [],
         "pinned": bool(e.pinned),
+        "keys": e.keys or [],
+        "constant": bool(e.constant),
+        "enabled": e.enabled is not False,
+        "sort_order": e.sort_order if e.sort_order is not None else 100,
+        # Kept as the file wrote them, and shown as they were: Kai places every
+        # entry in the setting block whatever the number says.
+        "position": e.position,
+        "depth": e.depth,
+        # Names, not values: a page should be able to say "this came from a
+        # field Kai does not act on" without shipping the field.
+        "unmodelled": sorted(str(key) for key in meta),
     }
 
 
@@ -132,6 +166,10 @@ def add_lore(world_id: int, body: LoreIn, user: CurrentUser, db: Db) -> dict:
         content=body.content,
         tags=body.tags,
         pinned=body.pinned,
+        keys=body.keys,
+        constant=body.constant,
+        enabled=body.enabled,
+        sort_order=body.sort_order,
     )
     db.add(entry)
     db.commit()
@@ -150,6 +188,10 @@ def update_lore(
     entry.content = body.content
     entry.tags = body.tags
     entry.pinned = body.pinned
+    entry.keys = body.keys
+    entry.constant = body.constant
+    entry.enabled = body.enabled
+    entry.sort_order = body.sort_order
     db.commit()
     return _lore_out(entry)
 
@@ -163,3 +205,212 @@ def delete_lore(world_id: int, entry_id: int, user: CurrentUser, db: Db) -> dict
     db.delete(entry)
     db.commit()
     return {"ok": True}
+
+
+# -- importing a lorebook -------------------------------------------------
+
+
+class LoreImportIn(BaseModel):
+    """A World Info file or a card that carries one, base64'd into JSON.
+
+    Base64 rather than multipart for the same reason as a card file: multipart
+    would cost another dependency in a server people run on a laptop.
+    """
+
+    file_b64: str = Field(min_length=1)
+    filename: str | None = Field(default=None, max_length=250)
+
+
+class LoreConfirmIn(BaseModel):
+    token: str = Field(min_length=8, max_length=64)
+    world_id: int | None = Field(
+        default=None, description="Add the entries to a world you already have"
+    )
+    force: bool = Field(default=False, description="Import even if this book is already here")
+
+
+PENDING_TTL_SECONDS = 900
+MAX_PENDING = 16
+SAMPLE_ENTRIES = 5
+
+
+@dataclass
+class _PendingBook:
+    owner_id: int
+    book: lorebooks.Book
+    fingerprint: str
+    filename: str | None
+    expires: float
+
+
+_pending: dict[str, _PendingBook] = {}
+
+
+@router.post("/import", status_code=201)
+def import_lorebook(body: LoreImportIn, user: CurrentUser, db: Db) -> dict:
+    """Read a lorebook and say what is in it. Creates nothing yet."""
+    raw = _decode_b64(body.file_b64)
+    try:
+        book = lorebooks.parse_lorebook(raw)
+    except lorebooks.LorebookError as exc:
+        # A file that is not a lorebook is an ordinary 400 with a reason, not a
+        # stack trace: people send us saves, presets and images.
+        raise ApiError(exc.code, exc.message, 400) from exc
+    fingerprint = _fingerprint(book)
+    duplicate = _find_duplicate(db, user, fingerprint)
+    _prune_pending()
+    token = secrets.token_urlsafe(16)
+    _pending[token] = _PendingBook(
+        owner_id=user.id,
+        book=book,
+        fingerprint=fingerprint,
+        filename=body.filename,
+        expires=time.monotonic() + PENDING_TTL_SECONDS,
+    )
+    return {
+        "token": token,
+        "expires_in": PENDING_TTL_SECONDS,
+        "is_duplicate": duplicate is not None,
+        "duplicate_of": {"id": duplicate.id, "name": duplicate.name} if duplicate else None,
+        "preview": _preview(book),
+    }
+
+
+@router.post("/import/confirm", status_code=201)
+def confirm_import(body: LoreConfirmIn, user: CurrentUser, db: Db) -> dict:
+    """Turn a previewed lorebook into lore entries."""
+    # Look before taking. Popping first would let anybody who guesses a token
+    # destroy another player's preview, which is a way to lose work without
+    # ever being able to use it.
+    entry = _pending.get(body.token)
+    if entry is None or entry.expires < time.monotonic():
+        raise not_found("import_expired", "That preview expired. Send the file again.")
+    if user.role != "admin" and entry.owner_id != user.id:
+        raise ApiError("not_your_import", "This preview belongs to another player", 403)
+
+    if body.world_id is None:
+        duplicate = _find_duplicate(db, user, entry.fingerprint)
+        if duplicate is not None and not body.force:
+            # Keep the preview: "import it anyway" arrives with this same token,
+            # and nobody should have to re-upload a file in order to say yes.
+            raise conflict(
+                "duplicate_world",
+                f"'{duplicate.name}' from this exact book is already in your worlds",
+            )
+    _pending.pop(body.token, None)
+
+    if body.world_id is None:
+        # An admin confirming on somebody's behalf leaves the book with the
+        # person who uploaded it, the same way a card does.
+        world = World(
+            owner_id=entry.owner_id if user.role == "admin" else user.id,
+            source_meta={},
+            **lorebooks.world_fields(entry.book),
+        )
+        db.add(world)
+        db.flush()
+    else:
+        # Appending into a world the player already owns is the common case
+        # after fixing a book, and it asks nothing of the duplicate rule: their
+        # own world, their own decision, entry by entry below.
+        world = _get_visible_world(db, user, body.world_id)
+
+    existing = {(e.title, e.content) for e in world.lore}
+    added = 0
+    skipped = 0
+    for draft in entry.book.entries:
+        if (draft.title, draft.content) in existing:
+            skipped += 1
+            continue
+        existing.add((draft.title, draft.content))
+        db.add(LoreEntry(world_id=world.id, **lorebooks.lore_fields(draft)))
+        added += 1
+
+    meta = dict(world.source_meta or {})
+    meta.update(
+        {
+            "fingerprint": entry.fingerprint,
+            "origin": entry.book.origin,
+            "filename": entry.filename,
+            "unacted": list(entry.book.unacted),
+        }
+    )
+    world.source_meta = meta
+    db.commit()
+    # The entries went in as their own rows, so the world on this session still
+    # remembers the lore list it had before the import — which for a brand new
+    # world is nothing at all. Read it back rather than answer with an empty book.
+    db.refresh(world)
+
+    out = _world_out(world)
+    out["imported"] = {
+        "entries": added,
+        "already_there": skipped,
+        "origin": entry.book.origin,
+        "unacted": list(entry.book.unacted),
+        "warnings": list(entry.book.warnings),
+    }
+    return out
+
+
+def _preview(book: lorebooks.Book) -> dict:
+    """What the file holds, including the parts Kai will not honour."""
+    return {
+        "origin": book.origin,
+        "name": book.name,
+        "description": book.description,
+        "tags": book.tags,
+        "entries": len(book.entries),
+        "constants": book.constants,
+        "keyed": book.keyed,
+        "disabled": book.disabled,
+        "scan_depth": book.scan_depth,
+        "token_budget": book.token_budget,
+        "sample": [
+            {
+                "title": e.title,
+                "keys": e.keys,
+                "constant": e.constant,
+                "enabled": e.enabled,
+                "characters": len(e.content),
+            }
+            for e in book.entries[:SAMPLE_ENTRIES]
+        ],
+        "unacted": list(book.unacted),
+        "warnings": list(book.warnings),
+    }
+
+
+def _fingerprint(book: lorebooks.Book) -> str:
+    """Identity of a book's content, for duplicate detection.
+
+    Name plus every entry's title and text, in the book's own order. Two
+    exports of one edited book differ, which is right: they are different books.
+    """
+    core = {
+        "name": book.name.strip().lower(),
+        "entries": [[e.title, e.content] for e in book.entries],
+    }
+    return hashlib.sha256(
+        json.dumps(core, ensure_ascii=False, sort_keys=True).encode()
+    ).hexdigest()
+
+
+def _find_duplicate(db, user, fingerprint: str) -> World | None:
+    q = select(World)
+    if user.role != "admin":
+        q = q.where(World.owner_id == user.id)
+    for candidate in db.scalars(q):
+        meta = candidate.source_meta or {}
+        if meta.get("fingerprint") == fingerprint:
+            return candidate
+    return None
+
+
+def _prune_pending() -> None:
+    now = time.monotonic()
+    for token in [t for t, e in _pending.items() if e.expires < now]:
+        _pending.pop(token, None)
+    while len(_pending) >= MAX_PENDING:
+        oldest = min(_pending, key=lambda t: _pending[t].expires)
+        _pending.pop(oldest, None)

@@ -360,6 +360,10 @@ class World(Base):
     tech_level: Mapped[str | None] = mapped_column(String(120), default=None)
     magic_level: Mapped[str | None] = mapped_column(String(120), default=None)
     tags: Mapped[Any] = mapped_column(JSON, default=list)
+    # Where a world came from: the book's fingerprint (so re-importing the same
+    # file says "you already have this" the way a card does), its origin, the
+    # filename it arrived under, and the knobs Kai recorded but did not act on.
+    source_meta: Mapped[Any] = mapped_column(JSON, default=None)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -381,6 +385,29 @@ class LoreEntry(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[Any] = mapped_column(JSON, default=list)
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Imported lorebooks arrive with behaviour attached, not just text. `keys`
+    # are the words that put an entry in front of Kai; an entry with none is
+    # background and travels whenever there is room, which is what a hand-written
+    # entry meant before keys existed here.
+    keys: Mapped[Any] = mapped_column(JSON, default=list)
+    # A constant is always in context, the way a lorebook marks a rule of the
+    # world rather than a thing that might come up.
+    constant: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Switched off in the source file, or by the player. An off entry is never
+    # sent, and it is never deleted either: a book that says "disabled" is the
+    # author's decision, and they may turn it back on.
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The book's own insertion order. `order` is a reserved word in SQL, so this
+    # one is spelled out and stays quoted-free everywhere else.
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    # Where the file asked to be placed and how far back to scan, kept as the
+    # file wrote them. Kai has one setting block; guessing what somebody else's
+    # position number meant would be a claim we cannot check.
+    position: Mapped[str | None] = mapped_column(String(16), default=None)
+    depth: Mapped[int | None] = mapped_column(Integer, default=None)
+    # Everything the file carried that Kai has nowhere to act on, so a re-export
+    # can hand it back and a person can see what did not travel.
+    source_meta: Mapped[Any] = mapped_column(JSON, default=None)
 
     world: Mapped[World] = relationship(back_populates="lore")
 

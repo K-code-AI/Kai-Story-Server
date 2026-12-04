@@ -100,7 +100,7 @@ def _character_line(character, story: Story) -> str:
     return "; ".join(bits)
 
 
-def _world_block(world) -> str:
+def _world_block(world, match_text: str = "") -> str:
     if world is None:
         return ""
     parts = [f"Setting: {world.name}"]
@@ -112,10 +112,52 @@ def _world_block(world) -> str:
         parts.append(f"Magic level: {world.magic_level}")
     if world.rules:
         parts.append(f"Hard world rules: {world.rules}")
-    entries = sorted(world.lore or [], key=lambda e: (not e.pinned, e.id))
+    haystack = (match_text or "").casefold()
+
+    def wanted(e):
+        """Whether this entry belongs in the prompt at all.
+
+        A trigger word means "say this when that comes up" to anybody who brings
+        a book from elsewhere, so an entry with keys whose words never appeared
+        is not merely last — it is silent. Sending it anyway would make trigger
+        words decorative for every book small enough to fit in the budget, which
+        is most of them. Pinned and constant entries override that because they
+        were written to be there regardless, and an entry with no keys is
+        background, because that is what every hand-written entry in this table
+        has always meant.
+        """
+        if e.pinned or e.constant:
+            return True
+        keys = e.keys or []
+        if not keys:
+            return True
+        return any(str(key).casefold() in haystack for key in keys)
+
+    def rank(e):
+        """Who gets the characters first, when there are not enough for everyone.
+
+        Pinned, then a book's standing rules, then a keyed entry whose word is
+        in the scene, then unkeyed background. Without the middle tiers a
+        300-entry book would spend its characters on whichever names happen to
+        sort first, which is how a lorebook stops being a lorebook.
+        """
+        keys = e.keys or []
+        tier = (
+            0 if e.pinned
+            else 1 if e.constant
+            else 2 if keys
+            else 3
+        )
+        return (tier, e.sort_order if e.sort_order is not None else 100, e.id)
+
+    entries = [
+        e
+        for e in (world.lore or [])
+        if e.enabled is not False and wanted(e)
+    ]
     kept: list[str] = []
     used = 0
-    for e in entries:
+    for e in sorted(entries, key=rank):
         line = f"- {e.title}: {e.content}"
         if kept and used + len(line) > LORE_CHAR_BUDGET:
             break
@@ -129,10 +171,11 @@ def _world_block(world) -> str:
 def build_system_prompt(
     story: Story, world=None, character=None, state_doc=None,
     memory_block: str | None = None, scene: dict | None = None,
+    match_text: str = "",
 ) -> str:
     return SYSTEM_PROMPT.format(
         title=story.title,
-        world_block=_world_block(world),
+        world_block=_world_block(world, match_text),
         premise=story.premise or "An open-ended adventure; invent a compelling setting.",
         character=_character_line(character, story),
         tone=story.tone or "balanced, immersive",
@@ -226,11 +269,19 @@ def assemble_messages(
         kept.append(pair)
         used += cost
 
+    # A keyed entry is worth sending when its word is on the table: in the
+    # scene Kai can see, or in what the player just did. Reading the pairs we
+    # actually keep, rather than the whole transcript, is the same limit a
+    # lorebook's scan depth expresses — lore answers the part of the story the
+    # model has in front of it, not everything that ever happened.
+    match_text = " ".join(
+        [*(m.content for pair in kept for m in pair), current_action or ""]
+    )
     messages = [
         ChatMessage(
             role="system",
             content=build_system_prompt(
-                story, world, character, state_doc, memory_block, scene
+                story, world, character, state_doc, memory_block, scene, match_text
             ),
         )
     ]
