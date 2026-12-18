@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { api } from './api.js';
 
   // The llama.cpp side of the house: the binary that serves the embedding
@@ -10,7 +10,13 @@
   let busy = $state(false);
   let binPath = $state('');
 
-  onMount(refresh);
+  let timer;
+
+  onMount(() => {
+    refresh();
+    timer = setInterval(refresh, 3000);  // an instance in "starting" must
+  });                                    // become "ready" on its own screen
+  onDestroy(() => clearInterval(timer));
 
   async function refresh() {
     try {
