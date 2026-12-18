@@ -143,6 +143,7 @@ class ImageJobs:
                 400,
             )
         workflow = build(req, checkpoint)
+        _fit_sampler(client, workflow)
         missing = client.validate(workflow)
         if missing:
             raise ComfyError(
@@ -220,6 +221,33 @@ def slot_job_id(subject: dict[str, Any] | None) -> str:
         *[f"{key}:{subject[key]}" for key in ("story_id", "chapter_id", "scene_id", "character_id") if subject.get(key) is not None],
     ]
     return "-".join(parts)
+
+
+def _fit_sampler(client, workflow: dict[str, Any]) -> None:
+    """Move the graph's sampler onto names this instance actually has.
+
+    ComfyUI builds disagree on which sampler names exist — a stock install
+    may not carry euler_a at all — and a graph naming one it lacks is
+    refused before a pixel is spent. The requested pair is kept when the
+    instance knows it; otherwise the graph moves to a proven one, so the
+    picture still comes out and the player never reads a node error.
+    """
+    try:
+        info = client.object_info()
+    except ComfyError:
+        return  # unreachable instance: submit will say so, in its own words
+    required = (
+        info.get("KSampler", {}).get("input", {}).get("required", {})
+        if isinstance(info, dict)
+        else {}
+    )
+    samplers = (required.get("sampler_name") or [[]])[0] or []
+    schedulers = (required.get("scheduler") or [[]])[0] or []
+    inputs = workflow.get("5", {}).get("inputs", {})
+    if samplers and inputs.get("sampler_name") not in samplers:
+        inputs["sampler_name"] = "dpmpp_2m" if "dpmpp_2m" in samplers else samplers[0]
+    if schedulers and inputs.get("scheduler") not in schedulers:
+        inputs["scheduler"] = "karras" if "karras" in schedulers else schedulers[0]
 
 
 def _queued(registry: JobRegistry, job: ImageJob, why: str) -> None:

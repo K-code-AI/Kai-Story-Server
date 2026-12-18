@@ -82,8 +82,8 @@ class ArtRequest:
     height: int | None = None
     steps: int = 22
     cfg: float = 5.5
-    sampler: str = "euler_a"
-    scheduler: str = "normal"
+    sampler: str = "dpmpp_2m"
+    scheduler: str = "karras"
     seed: int | None = None
     checkpoint: str | None = None
     prefix: str = "kai/art"

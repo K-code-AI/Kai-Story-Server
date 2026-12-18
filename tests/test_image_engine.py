@@ -916,3 +916,48 @@ def test_a_second_drawing_of_one_scene_is_a_new_file_not_a_rewrite(admin, comfy)
         got = admin.get("/api/v1/media", headers=h(admin), params={"ref": ref})
         assert got.status_code == 200, (ref, got.text)
         assert got.headers["content-type"].startswith("image/")
+
+
+# ---------- the sampler names this instance actually has ----------
+
+
+class _SamplerInfo:
+    """A client whose KSampler knows only these names."""
+
+    def object_info(self):
+        return {
+            "KSampler": {
+                "input": {
+                    "required": {
+                        "sampler_name": [["dpmpp_2m", "euler"], {}],
+                        "scheduler": [["karras", "simple"], {}],
+                    }
+                }
+            }
+        }
+
+
+def test_a_sampler_the_instance_lacks_is_moved_to_one_it_has():
+    from app.images.jobs import _fit_sampler
+
+    workflow = {"5": {"inputs": {"sampler_name": "euler_a", "scheduler": "normal"}}}
+    _fit_sampler(_SamplerInfo(), workflow)
+    assert workflow["5"]["inputs"]["sampler_name"] == "dpmpp_2m"
+    assert workflow["5"]["inputs"]["scheduler"] == "karras"
+
+
+def test_a_sampler_the_instance_has_is_left_alone():
+    from app.images.jobs import _fit_sampler
+
+    workflow = {"5": {"inputs": {"sampler_name": "euler", "scheduler": "simple"}}}
+    _fit_sampler(_SamplerInfo(), workflow)
+    assert workflow["5"]["inputs"]["sampler_name"] == "euler"
+    assert workflow["5"]["inputs"]["scheduler"] == "simple"
+
+
+def test_the_default_graph_uses_a_pair_every_build_knows():
+    from app.images.workflows import ArtRequest, build
+
+    graph = build(ArtRequest(prompt="a test picture"), "x.safetensors")
+    assert graph["5"]["inputs"]["sampler_name"] == "dpmpp_2m"
+    assert graph["5"]["inputs"]["scheduler"] == "karras"
