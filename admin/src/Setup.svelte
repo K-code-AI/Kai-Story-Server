@@ -120,7 +120,7 @@
         hf_file: tiersData.embedding.hf_file,
         embedding: true,
       });
-      note = 'Embedding model download started (needed for memory).';
+      note = 'Embedding model download started — when it lands, memory is wired to it automatically.';
     } catch (e) {
       error = e.message;
     }

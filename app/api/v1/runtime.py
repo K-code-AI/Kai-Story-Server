@@ -15,7 +15,7 @@ from app.auth.deps import AdminUser, Db
 from app.core.errors import ApiError, not_found
 from app.db.models import Setting
 from app.runtime.downloads import DownloadError, disk_free_bytes, download_file, hf_url
-from app.runtime.llamacpp import LlamaInstance
+from app.runtime.llamacpp import DEFAULT_PORT_EMBED, LlamaInstance
 
 router = APIRouter(prefix="/runtime", tags=["runtime"])
 
@@ -177,6 +177,67 @@ def _emit(state, job: str, done: int, total: int | None, **extra) -> None:
         publish_event(db, state.event_bus, "job.progress", payload)
 
 
+EMBED_INSTANCE_ID = "embeddings"
+EMBED_PROVIDER_NAME = "Local embeddings"
+
+
+def _wire_embedding(bus, dest_ref: str, model_id: str) -> dict:
+    """Make a landed embedder usable: instance, provider, profile, task binding.
+
+    One button on the admin page should mean memory works, not four forms.
+    Every step is idempotent, so pressing download again reuses what is
+    already wired instead of stacking duplicates.
+    """
+    from sqlalchemy import select
+
+    from app.db.engine import make_session_factory
+    from app.db.models import AiProvider, ModelProfile, TaskAssignment
+
+    mgr = bus.llamacpp
+    inst = mgr.instances.get(EMBED_INSTANCE_ID)
+    if inst is None:
+        inst = mgr.create(
+            LlamaInstance(
+                id=EMBED_INSTANCE_ID,
+                name="embeddings",
+                model_ref=dest_ref,
+                port=DEFAULT_PORT_EMBED,
+                embedding=True,
+            )
+        )
+    base_url = inst.to_public()["base_url"]
+
+    with make_session_factory(bus.engine)() as db:
+        provider = db.execute(
+            select(AiProvider).where(AiProvider.name == EMBED_PROVIDER_NAME)
+        ).scalar_one_or_none()
+        if provider is None:
+            provider = AiProvider(
+                kind="llamacpp", name=EMBED_PROVIDER_NAME, base_url=base_url
+            )
+            db.add(provider)
+            db.commit()
+        profile = db.execute(
+            select(ModelProfile).where(ModelProfile.model_id == model_id)
+        ).scalar_one_or_none()
+        if profile is None:
+            profile = ModelProfile(
+                provider_id=provider.id, model_id=model_id, caps={"embeddings": True}
+            )
+            db.add(profile)
+            db.commit()
+        assign = db.get(TaskAssignment, "embeddings")
+        if assign is None:
+            db.add(TaskAssignment(task="embeddings", profile_id=profile.id))
+        else:
+            assign.profile_id = profile.id
+        db.commit()
+
+    bus.gateway.invalidate(profile.id)
+    mgr.start(EMBED_INSTANCE_ID, bus.storage_roots.resolve(dest_ref))
+    return {"instance": EMBED_INSTANCE_ID, "profile_id": profile.id, "base_url": base_url}
+
+
 @router.post("/models/download", status_code=202)
 def download_model(body: InstallIn, admin: AdminUser, request: Request) -> dict:
     """Start a background GGUF download (curated tier or explicit repo/file)."""
@@ -194,8 +255,10 @@ def download_model(body: InstallIn, admin: AdminUser, request: Request) -> dict:
     else:
         raise ApiError("bad_request", "Provide tier_id or hf_repo+hf_file")
 
-    sub = "models/embeddings" if body.embedding else "models"
-    dest = request.app.state.storage_roots.resolve(f"{sub}/{Path(file).name}")
+    sub = "embeddings" if body.embedding else ""
+    rel = f"{sub}/{Path(file).name}" if sub else Path(file).name
+    dest = request.app.state.storage_roots.resolve(f"models:{rel}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
     url = hf_url(repo, file)
 
     free = disk_free_bytes(dest.parent)
@@ -215,6 +278,14 @@ def download_model(body: InstallIn, admin: AdminUser, request: Request) -> dict:
 
         try:
             download_file(url, dest, on_progress=progress)
+            extra: dict = {}
+            if body.embedding:
+                try:
+                    extra["wired"] = _wire_embedding(
+                        bus, storage.relativize("models", dest), Path(file).stem
+                    )
+                except Exception as exc:  # the file is on disk; wiring can be retried
+                    extra["wire_error"] = str(exc)
             _emit(
                 bus,
                 job,
@@ -223,6 +294,7 @@ def download_model(body: InstallIn, admin: AdminUser, request: Request) -> dict:
                 file=file,
                 status="complete",
                 dest_ref=storage.relativize("models", dest),
+                **extra,
             )
         except DownloadError as exc:
             _emit(bus, job, 0, 1, file=file, status="failed", error=str(exc))
