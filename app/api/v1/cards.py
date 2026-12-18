@@ -30,7 +30,7 @@ from sqlalchemy import select
 from app.api.v1.characters import _character_out, _get_visible_character
 from app.auth.deps import CurrentUser, Db
 from app.core.errors import ApiError, conflict, not_found
-from app.db.models import Character
+from app.db.models import Character, World
 from app.io_adapters import cards, png
 from app.storage.roots import StorageError
 
@@ -82,7 +82,11 @@ async def import_card(body: CardImportIn, user: CurrentUser, db: Db) -> dict:
     raw = _decode_b64(body.file_b64)
     doc, image = _read_card(raw, body.filename)
     fingerprint = _fingerprint(doc)
-    duplicate = _find_duplicate(db, user, fingerprint)
+    kind = cards.detect_kind(doc)
+    if kind == cards.KIND_SCENARIO:
+        duplicate = _find_duplicate_world(db, user, fingerprint)
+    else:
+        duplicate = _find_duplicate(db, user, fingerprint)
     _prune_pending()
     token = secrets.token_urlsafe(16)
     _pending[token] = _Pending(
@@ -106,7 +110,12 @@ async def import_card(body: CardImportIn, user: CurrentUser, db: Db) -> dict:
 def confirm_import(
     body: CardConfirmIn, user: CurrentUser, db: Db, request: Request
 ) -> dict:
-    """Turn a previewed card into a library character."""
+    """Turn a previewed card into a library entry.
+
+    Where it lands depends on what the card is: a character card becomes a
+    cast character, a world/scenario card becomes a World. The preview said
+    which; this is where that answer is kept.
+    """
     # Peek, do not take. Popping here would mean a wrong guess at a token — and
     # tokens are guessable-nothing only if nobody tries — destroys a preview that
     # belonged to somebody else, and a duplicate refusal below would destroy the
@@ -116,6 +125,42 @@ def confirm_import(
         raise not_found("import_expired", "That preview expired. Send the file again.")
     if user.role != "admin" and entry.owner_id != user.id:
         raise ApiError("not_your_import", "This preview belongs to another player", 403)
+
+    kind = cards.detect_kind(entry.doc)
+    owner = entry.owner_id if user.role == "admin" else user.id
+    card_report = {
+        "spec": entry.doc.spec,
+        "unacted": entry.doc.unacted,
+        "warnings": list(entry.doc.warnings),
+    }
+
+    if kind == cards.KIND_SCENARIO:
+        duplicate = _find_duplicate_world(db, user, entry.fingerprint)
+        if duplicate is not None and not body.force:
+            raise conflict(
+                "duplicate_world",
+                f"'{duplicate.name}' from this exact card is already in the library",
+            )
+        _pending.pop(body.token, None)
+        portrait = _store_portrait(request, entry.image, cards.world_fields(entry.doc)["name"])
+        world = World(
+            owner_id=owner,
+            **cards.world_fields(entry.doc),
+            source_meta={
+                **cards.source_meta_for(entry.doc, portrait=portrait),
+                "kind": kind,
+                "fingerprint": entry.fingerprint,
+                "filename": entry.filename,
+            },
+        )
+        db.add(world)
+        db.commit()
+        return {
+            "id": world.id,
+            "name": world.name,
+            "kind": kind,
+            "card": {**card_report, "replaced_duplicate_id": duplicate.id if duplicate else None},
+        }
 
     duplicate = _find_duplicate(db, user, entry.fingerprint)
     if duplicate is not None and not body.force:
@@ -130,11 +175,12 @@ def confirm_import(
     fields = cards.character_fields(entry.doc)
     portrait = _store_portrait(request, entry.image, fields["name"])
     character = Character(
-        owner_id=entry.owner_id if user.role == "admin" else user.id,
+        owner_id=owner,
         **fields,
         portrait_ref=portrait,
         source_meta={
             **cards.source_meta_for(entry.doc, portrait=portrait),
+            "kind": kind,
             "fingerprint": entry.fingerprint,
             "filename": entry.filename,
         },
@@ -142,12 +188,8 @@ def confirm_import(
     db.add(character)
     db.commit()
     out = _character_out(character)
-    out["card"] = {
-        "spec": entry.doc.spec,
-        "unacted": entry.doc.unacted,
-        "warnings": list(entry.doc.warnings),
-        "replaced_duplicate_id": duplicate.id if duplicate else None,
-    }
+    out["kind"] = kind
+    out["card"] = {**card_report, "replaced_duplicate_id": duplicate.id if duplicate else None}
     return out
 
 
@@ -252,6 +294,18 @@ def _find_duplicate(db, user, fingerprint: str) -> Character | None:
     q = select(Character).where(Character.source.like("card%"))
     if user.role != "admin":
         q = q.where(Character.owner_id == user.id)
+    for candidate in db.scalars(q):
+        meta = candidate.source_meta or {}
+        if meta.get("fingerprint") == fingerprint:
+            return candidate
+    return None
+
+
+def _find_duplicate_world(db, user, fingerprint: str) -> World | None:
+    """The same card as a world: re-importing it says 'you already have this'."""
+    q = select(World)
+    if user.role != "admin":
+        q = q.where(World.owner_id == user.id)
     for candidate in db.scalars(q):
         meta = candidate.source_meta or {}
         if meta.get("fingerprint") == fingerprint:

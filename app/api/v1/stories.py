@@ -7,6 +7,8 @@ the play loop robust even with no socket connected.
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -29,6 +31,12 @@ class StoryCreate(BaseModel):
     character_id: int | None = None
     genre: str | None = Field(default=None, max_length=60)
     tags: list[str] = Field(default_factory=list, max_length=12)
+
+
+class GenerateStartIn(BaseModel):
+    """The mood a generated start comes from. Empty means 'surprise me'."""
+
+    vibe: str = Field(default="", max_length=500)
 
 
 class StoryPatch(BaseModel):
@@ -129,6 +137,58 @@ async def _run_turn(request: Request, story_id: int, action: str | None, user_id
     return await play_turn(request.app, story_id, action, user_id)
 
 
+_START_SYSTEM = (
+    "You seed stories for an interactive fiction platform. From the mood given, "
+    "invent exactly one story to begin: a title (at most eight words), a premise "
+    "(two to four sentences, second person, saying what the player can do and "
+    "what stands in the way), a tone (one of: dark fantasy, science fiction, "
+    "horror, romance, swashbuckling, cozy, absurd — or an empty string), and a "
+    "genre (a few words). Reply with JSON only: "
+    '{"title": "...", "premise": "...", "tone": "...", "genre": "..."}'
+)
+
+
+def _start_spec_from(text: str) -> dict[str, str]:
+    """Pull the four fields out of whatever the model answered.
+
+    json_contract asks for JSON, but models wrap it in fences or talk before
+    it; the first brace to the last is the answer, and anything else is a
+    failure said out loud rather than a story named 'None'.
+    """
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        raise forbidden("generation_failed", "The story seed did not come back as JSON")
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError as exc:
+        raise forbidden("generation_failed", f"The story seed did not parse: {exc}") from exc
+    if not isinstance(data, dict):
+        raise forbidden("generation_failed", "The story seed is not an object")
+    title = str(data.get("title") or "").strip()[:200]
+    if not title:
+        raise forbidden("generation_failed", "The story seed came back without a title")
+    return {
+        "title": title,
+        "premise": str(data.get("premise") or "").strip()[:4000] or None,
+        "tone": str(data.get("tone") or "").strip()[:200] or None,
+        "genre": str(data.get("genre") or "").strip()[:60] or None,
+    }
+
+
+async def _start_spec(request: Request, vibe: str, user_id: int) -> dict[str, str]:
+    """Ask the narrative model for a start, and keep what it invents."""
+    result = await request.app.state.gateway.generate(
+        "narrative",
+        [
+            {"role": "system", "content": _START_SYSTEM},
+            {"role": "user", "content": vibe.strip() or "Surprise me."},
+        ],
+        user_id=user_id,
+        json_contract=True,
+    )
+    return _start_spec_from(result.text)
+
+
 @router.get("")
 def list_stories(user: CurrentUser, db: Db) -> dict:
     stmt = select(Story).where(Story.status == "open")
@@ -171,6 +231,28 @@ async def create_story(body: StoryCreate, user: CurrentUser, db: Db, request: Re
         character_id=body.character_id,
         genre=(body.genre or "").strip() or None,
         tags=_clean_tags(body.tags),
+    )
+    db.add(story)
+    db.commit()
+    db.refresh(story)
+    opening = await _run_turn(request, story.id, None, user.id)
+    return {"story": _story_out(story), "opening": _turn_out(opening)}
+
+
+@router.post("/generate-start", status_code=201)
+async def generate_start(body: GenerateStartIn, user: CurrentUser, db: Db, request: Request) -> dict:
+    """No card, no premise, no title: describe a mood and Kai invents the start.
+
+    The same door as a hand-written story — the story row it makes is an
+    ordinary one, and the opening turn runs the moment it exists.
+    """
+    spec = await _start_spec(request, body.vibe, user.id)
+    story = Story(
+        owner_id=user.id,
+        title=spec["title"],
+        premise=spec["premise"],
+        tone=spec["tone"],
+        genre=spec["genre"],
     )
     db.add(story)
     db.commit()

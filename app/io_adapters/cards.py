@@ -101,6 +101,23 @@ V3_ONLY_FIELDS = (
 # conversation the owner was having inside the card itself.
 LEGACY_NAME_FIELD = "char_name"
 
+# A card is either a single character (a 1-on-1 to talk with) or a world /
+# scenario (a place to play in). detect_kind() tells them apart, and the
+# import confirms differently: characters land in the cast, worlds in the
+# library of settings.
+KIND_CHARACTER = "character"
+KIND_SCENARIO = "scenario"
+
+# Tags that mark a world card on the card sites (Athesh-style).
+_SCENARIO_TAGS = {"scenario", "simulator", "world", "sandbox"}
+# Description phrasing world cards use: the card IS the world and runs it.
+_SCENARIO_PHRASES = (
+    "you control all npcs",
+    "rpg world",
+    "world simulator",
+    "living fantasy rpg world",
+)
+
 
 class CardError(Exception):
     def __init__(self, code: str, message: str) -> None:
@@ -147,6 +164,7 @@ class CardDoc:
             "personality": _text(data, "personality")[:400],
             "greeting": _text(data, "first_mes")[:600],
             "tags": _list(data, "tags"),
+            "kind": detect_kind(self),
             "unacted": self.unacted,
             "warnings": list(self.warnings),
         }
@@ -351,6 +369,22 @@ def placeholder_png(name: str) -> bytes:
 # ------------------------------------------------------------- field mapping
 
 
+def detect_kind(doc: CardDoc) -> str:
+    """Character card (1-on-1 chat) or world/scenario card (RPG to play in).
+
+    World cards say so: a 'Scenario'/'Simulator' tag, or description text
+    where the card itself is the world ('You control all NPCs…'). Everything
+    else is a character.
+    """
+    tags = {t.strip().casefold() for t in _list(doc.data, "tags")}
+    if tags & _SCENARIO_TAGS:
+        return KIND_SCENARIO
+    blob = f"{_text(doc.data, 'description')}\n{_card_name(doc.data)}".casefold()
+    if any(phrase in blob for phrase in _SCENARIO_PHRASES):
+        return KIND_SCENARIO
+    return KIND_CHARACTER
+
+
 def character_fields(doc: CardDoc) -> dict[str, Any]:
     """The columns Kai owns. Everything else stays in `source_meta`."""
     data = doc.data
@@ -364,6 +398,23 @@ def character_fields(doc: CardDoc) -> dict[str, Any]:
         "example_dialogs": _text(data, "mes_example") or None,
         "tags": tags,
         "source": {SPEC_V3: "card_v3", SPEC_V2: "card_v2", SPEC_V1: "card_v1"}[doc.spec],
+    }
+
+
+def world_fields(doc: CardDoc) -> dict[str, Any]:
+    """The World row's columns for a scenario card: the card IS the setting.
+
+    The description is the world itself; the card's `scenario` field, where
+    one exists, is the opening situation and lands in `rules` — the GM note —
+    rather than being thrown away.
+    """
+    data = doc.data
+    tags = [t for t in _list(data, "tags") if t][:20]
+    return {
+        "name": (_card_name(data) or "Unnamed world")[:200],
+        "description": _text(data, "description") or None,
+        "rules": _text(data, "scenario") or None,
+        "tags": tags,
     }
 
 
