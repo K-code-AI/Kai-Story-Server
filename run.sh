@@ -38,7 +38,8 @@ fi
 # is missing or older than its sources, so a fresh clone needs no extra step.
 if ! command -v npm >/dev/null 2>&1; then
   echo "The admin page is built with npm, and npm was not found." >&2
-  echo "Install Node.js (it ships npm), then run this script again." >&2
+  echo "Install Node.js and npm — on some systems (Arch, for one) they are" >&2
+  echo "separate packages — then run this script again." >&2
   exit 1
 fi
 if [[ ! -f admin/dist/index.html ]] || \
