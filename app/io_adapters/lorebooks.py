@@ -30,6 +30,12 @@ MAX_ENTRIES = 2_000
 TITLE_CHARS = 200
 DESCRIPTION_CHARS = 20_000
 
+# The key a Kai-written book uses for the facts the World Info format has no
+# field for. Unknown root keys are ignored by every other reader, which is what
+# makes it safe to keep our own data in somebody else's file instead of losing
+# it or pretending it is one of theirs.
+KAI_FILE_KEY = "x-kai"
+
 # Fields we read into Kai's own columns. Anything else on an entry is kept as
 # source_meta and, when it is a knob with behaviour attached, reported.
 _CONSUMED = {
@@ -67,6 +73,7 @@ UNACTED: tuple[tuple[tuple[str, ...], str], ...] = (
     (("group", "group_override", "group_relative_depth"), "entries belonged to a group"),
     (("selective", "selectiveLogic", "selective_logic", "match_whole_words", "case_sensitive"),
      "entries asked for stricter key matching"),
+    (("keysecondary", "secondary_keys"), "entries had secondary (AND) trigger words"),
     (("excludeRecursion", "recursive_scanning", "addMemo", "effect"),
      "entries used recursion or memo settings"),
 )
@@ -110,6 +117,9 @@ class Book:
     origin: str = "world-info"
     unacted: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Facts a Kai-written file carries that the World Info format has no field
+    # for. Empty for every file that did not come out of Kai.
+    kai: dict = field(default_factory=dict)
 
     @property
     def constants(self) -> int:
@@ -203,6 +213,13 @@ def _book_from_doc(doc: dict) -> Book:
     book.scan_depth = _int_or_none(inner.get("scan_depth"))
     book.token_budget = _int_or_none(inner.get("token_budget"))
     book.tags = _tags(inner)
+    own = doc.get(KAI_FILE_KEY)
+    if not isinstance(own, dict) and inner is not doc:
+        own = inner.get(KAI_FILE_KEY)
+    if isinstance(own, dict):
+        # A file Kai wrote: the world-level facts that World Info has no field
+        # for come back rather than being re-typed by hand.
+        book.kai = dict(own)
 
     counts: dict[str, int] = {}
     skipped = 0
@@ -289,6 +306,13 @@ def _entry(raw: dict, index: int) -> tuple[EntryDraft, list[str]]:
         depth=_int_or_none(raw.get("depth")),
     )
     leftover = {key: value for key, value in raw.items() if key not in _CONSUMED}
+    # Secondary keys are the one field with a meaning Kai understands, a place in
+    # the file, and nowhere in Kai to act: the engine triggers on `keys` alone.
+    # So the AND-half of the file stays on the entry for the way back out, and
+    # the import says plainly that it is not honoured here.
+    for key in ("keysecondary", "secondary_keys"):
+        if raw.get(key):
+            leftover[key] = raw[key]
     draft.source_meta = leftover
     touched = [key for key in leftover if key not in {"extensions", "extra_metadata"}]
     return draft, touched
@@ -321,9 +345,23 @@ def _tags(inner: dict) -> list[str]:
 
 
 def world_fields(book: Book) -> dict:
-    """The World row's own columns. Lore is not rules, so rules stay empty."""
-    return {"name": book.name[:TITLE_CHARS], "description": _clip(book.description, DESCRIPTION_CHARS),
-            "tags": list(book.tags)[:20]}
+    """The World row's own columns. Lore is not rules, so rules stay empty.
+
+    A file Kai wrote is the one exception, and not a contradiction: those rules
+    were written here, in Kai's own key, and dropping them on the way back in
+    would make an export→import round trip lose the part of a world you cannot
+    recover from its entries.
+    """
+    fields = {
+        "name": book.name[:TITLE_CHARS],
+        "description": _clip(book.description, DESCRIPTION_CHARS),
+        "tags": list(book.tags)[:20],
+    }
+    for column, key in (("rules", "rules"), ("tech_level", "tech_level"),
+                        ("magic_level", "magic_level")):
+        value = _text(book.kai.get(key)).strip()
+        fields[column] = _clip(value, DESCRIPTION_CHARS) or None if column == "rules" else (value[:120] or None)
+    return fields
 
 
 def lore_fields(draft: EntryDraft) -> dict:

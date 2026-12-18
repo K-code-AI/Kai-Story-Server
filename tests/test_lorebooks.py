@@ -228,6 +228,39 @@ def test_a_plain_book_promises_nothing_it_did_not_ask_for():
     assert lorebooks.parse_lorebook(WORLD_INFO_V1).unacted == []
 
 
+def test_secondary_keys_stay_on_the_entry_and_are_said_out_loud():
+    """The AND-half of a file has a place in the file and nowhere in Kai to
+    act: it rides along in source_meta for the way back out, and the import
+    says plainly that it is not honoured here."""
+    payload = {"world_name": "W",
+               "entries": [{"uid": 0, "comment": "C", "content": "x",
+                            "keysecondary": ["and this"]}]}
+    book = lorebooks.parse_lorebook(payload)
+    assert book.entries[0].source_meta["keysecondary"] == ["and this"]
+    assert any("secondary" in line for line in book.unacted)
+
+
+def test_a_kai_written_file_brings_its_own_rules_back():
+    """Rules, tech and magic have no World Info field. A file Kai wrote keeps
+    them under x-kai, so an export→import round trip does not lose the part of
+    a world you cannot recover from its entries."""
+    payload = dict(WORLD_INFO_V1)
+    payload["x-kai"] = {"rules": "Salt buys bread.",
+                        "tech_level": "bronze", "magic_level": "low"}
+    book = lorebooks.parse_lorebook(payload)
+    fields = lorebooks.world_fields(book)
+    assert fields["rules"] == "Salt buys bread."
+    assert fields["tech_level"] == "bronze"
+    assert fields["magic_level"] == "low"
+
+
+def test_a_file_nobody_marked_as_kai_claims_no_kai_facts():
+    book = lorebooks.parse_lorebook(WORLD_INFO_V1)
+    assert book.kai == {}
+    fields = lorebooks.world_fields(book)
+    assert fields["rules"] is None and fields["tech_level"] is None
+
+
 def test_nothing_in_an_entry_is_thrown_away():
     book = lorebooks.parse_lorebook(WORLD_INFO_V2)
     meta = entry(book, "The drowned bell").source_meta
