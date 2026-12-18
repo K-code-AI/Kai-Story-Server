@@ -185,6 +185,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     gpu = GpuScheduler(application.state)
     with application.state.session_factory() as db:
         gpu.load(db)
+        gpu.load_basalt(db)
     application.state.gpu = gpu
 
     # The managed install behind wizard step 5 (§2c). Nothing here downloads on

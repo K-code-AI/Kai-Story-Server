@@ -48,6 +48,12 @@ POLICY_SETTING = "gpu.policy"
 POLICIES = ("coexist", "image-first", "serialize")
 DEFAULT_POLICY = "coexist"
 
+BASALT_URL_SETTING = "gpu.basalt_url"
+DEFAULT_BASALT_URL = "http://127.0.0.1:8080"
+# Packs too big for /sleep's "weights stay in RAM" trick get fully unloaded,
+# exactly as the render scripts do.
+HUGE_MODEL_MARKERS = ("qwen3.8", "flash-next")
+
 #: What each policy promises, in the words the admin page shows next to it.
 POLICY_NOTES = {
     "coexist": (
@@ -113,6 +119,9 @@ class GpuScheduler:
         self._probe = probe or _http_ready
         self._sleep = sleeper or time.sleep
         self._policy = DEFAULT_POLICY
+        self._basalt_url: str | None = DEFAULT_BASALT_URL
+        self._basalt_mode: str | None = None  # what the last pause did: sleep|unload
+        self._basalt_model: str | None = None
         self._cv = threading.Condition()
         self._turns = 0
         self._renders = 0
@@ -160,10 +169,19 @@ class GpuScheduler:
             log.warning("ignoring saved gpu policy %r", value)
             return self._policy
 
+    def load_basalt(self, db: Any) -> None:
+        """Read the saved Basalt address. An empty value switches handoff off."""
+        from app.db.models import Setting
+
+        row = db.get(Setting, BASALT_URL_SETTING)
+        if row and isinstance(row.value, str):
+            self._basalt_url = row.value.rstrip("/") or None
+
     def save(self, db: Any) -> None:
         from app.db.models import Setting
 
         db.merge(Setting(key=POLICY_SETTING, value=self._policy))
+        db.merge(Setting(key=BASALT_URL_SETTING, value=self._basalt_url or ""))
         db.commit()
 
     # -- the story side -----------------------------------------------------
@@ -207,6 +225,94 @@ class GpuScheduler:
             "reason": reason,
         }
 
+    # -- the external engine (Basalt) --------------------------------------
+
+    def set_basalt_url(self, url: str) -> None:
+        """Point the handoff at a Basalt, or empty-string to switch it off."""
+        self._basalt_url = url.strip().rstrip("/") or None
+        self._record("basalt", self._basalt_url or "handoff off")
+        self._publish()
+
+    def _basalt_call(self, path: str, payload: dict | None = None, timeout: float = 15.0) -> bool:
+        import httpx
+
+        try:
+            res = httpx.post(f"{self._basalt_url}{path}", json=payload or {}, timeout=timeout)
+            return res.status_code < 400
+        except httpx.HTTPError:
+            return False
+
+    def _basalt_loaded_model(self) -> str | None:
+        """The model Basalt holds, the way the render scripts find it."""
+        import httpx
+
+        try:
+            data = httpx.get(f"{self._basalt_url}/v1/models", timeout=3.0).json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
+        for m in items:
+            if isinstance(m, dict) and (
+                m.get("loaded") is True or (m.get("status") or {}).get("value") == "loaded"
+            ):
+                return m.get("id")
+        return items[0].get("id") if len(items) == 1 and isinstance(items[0], dict) else None
+
+    def basalt_pause(self) -> str | None:
+        """Free the card for a render, the way the skill's handoff does.
+
+        /sleep keeps weights warm in RAM and is the fast path; a pack too big
+        for that — or a Basalt that refuses /sleep — gets fully unloaded.
+        Returns what was done ("sleep", "unload") or None if there is no
+        Basalt to hand off to, so a host without one pays nothing.
+        """
+        base = self._basalt_url
+        if not base:
+            return None
+        model = self._basalt_loaded_model()
+        mode = (
+            "unload"
+            if model and any(m in model.lower() for m in HUGE_MODEL_MARKERS)
+            else ("sleep" if self._basalt_call("/sleep", timeout=15.0) else "unload")
+        )
+        if mode == "unload" and not self._basalt_call("/unload", timeout=30.0):
+            return None  # neither worked; the render proceeds and says if it dies
+        self._basalt_mode, self._basalt_model = mode, model
+        self._record("basalt", f"{mode} for a picture")
+        return mode
+
+    def basalt_resume(self) -> None:
+        """Put the chat model back after the card is free.
+
+        ComfyUI keeps 5–7 GB resident after a render, so the card must be
+        freed before the wake — otherwise the wake lands in a half-full card
+        and the chat model never comes back, which is exactly how a player
+        ends up killing ComfyUI by hand.
+        """
+        mode = self._basalt_mode
+        if not mode or not self._basalt_url:
+            return
+        self._basalt_mode = None
+        self._comfy_free()
+        if mode == "sleep":
+            self._basalt_call("/wake", timeout=60.0)
+        else:
+            payload = {"model": self._basalt_model} if self._basalt_model else {}
+            self._basalt_call("/load", payload, timeout=180.0)
+        self._record("basalt", "woken after the picture")
+
+    def _comfy_free(self) -> None:
+        """Ask ComfyUI to unload its models, as the render scripts' cleanup does."""
+        comfy = self._comfy
+        if comfy is None:
+            return
+        try:
+            comfy.client()._send("POST", "/free", json={"unload_models": True})
+        except Exception:  # noqa: BLE001 — freeing is a courtesy, not a gate
+            log.debug("comfy free failed", exc_info=True)
+
     # -- the art side -------------------------------------------------------
 
     @contextmanager
@@ -234,12 +340,14 @@ class GpuScheduler:
             self._record("yield", f"art waited {waited}s for the story turn")
         if self._policy != "coexist":
             info["parked"] = self._park_for_art(reason)
+        info["basalt"] = self.basalt_pause()
         with self._cv:
             self._renders += 1
         self._publish()
         try:
             yield info
         finally:
+            self.basalt_resume()
             with self._cv:
                 self._renders = max(0, self._renders - 1)
                 more = self._renders > 0
@@ -395,6 +503,7 @@ class GpuScheduler:
             "policy": self._policy,
             "policy_note": POLICY_NOTES[self._policy],
             "policies": [{"id": p, "note": POLICY_NOTES[p]} for p in POLICIES],
+            "basalt": {"url": self._basalt_url, "handoff": self._basalt_mode},
             "gate": gate,
             "llm": llm,
             "embeddings": self._embeddings(),

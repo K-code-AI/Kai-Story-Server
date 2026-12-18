@@ -64,6 +64,7 @@ def gpu_state(request: Request, admin: AdminUser) -> dict:
 
 class GpuPolicyIn(BaseModel):
     policy: str = Field(min_length=1, max_length=24)
+    basalt_url: str | None = Field(default=None, max_length=256)
 
 
 @router.put("/system/gpu")
@@ -74,6 +75,8 @@ def gpu_policy(body: GpuPolicyIn, db: Db, admin: AdminUser, request: Request) ->
         gpu.set_policy(body.policy)
     except ValueError as exc:
         raise ApiError("unknown_policy", str(exc), 400) from exc
+    if body.basalt_url is not None:
+        gpu.set_basalt_url(body.basalt_url)
     gpu.save(db)
     return gpu.snapshot()
 

@@ -19,6 +19,7 @@
   async function refresh() {
     try {
       snap = await api.gpu();
+      if (!basaltTouched && snap?.basalt) basaltUrl = snap.basalt.url ?? '';
       error = '';
     } catch (e) {
       error = e.message;
@@ -29,6 +30,20 @@
     busy = true;
     try {
       snap = await api.setGpuPolicy(id);
+      error = '';
+    } catch (e) {
+      error = e.message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  let basaltUrl = '';
+  let basaltTouched = false;
+  async function saveBasalt() {
+    busy = true;
+    try {
+      snap = await api.setGpuPolicy(snap.policy, basaltUrl);
       error = '';
     } catch (e) {
       error = e.message;
@@ -104,6 +119,19 @@
       </label>
     {/each}
     <p class="dim">{snap.policy_note}</p>
+  </section>
+
+  <section class="card">
+    <h3>Chat-engine handoff</h3>
+    <p class="dim">
+      Before each picture the chat engine sleeps and wakes after — the same
+      handoff the render scripts use, so one card serves both. An empty address
+      switches it off.
+    </p>
+    <div class="row-line">
+      <input bind:value={basaltUrl} placeholder="http://127.0.0.1:8080" />
+      <button onclick={saveBasalt} disabled={busy}>Save</button>
+    </div>
   </section>
 
   <section class="card">

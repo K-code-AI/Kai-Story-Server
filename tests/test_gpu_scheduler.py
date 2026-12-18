@@ -82,6 +82,7 @@ def sched(*insts, policy="coexist", comfy=None, ready=True):
         sleeper=lambda s: None,
     )
     g.set_policy(policy)
+    g.set_basalt_url("")  # tests never touch a real Basalt unless they say so
     return g
 
 
@@ -453,3 +454,58 @@ def test_a_turn_tells_the_gate_it_holds_the_card(player_client):
     items = c.get("/api/v1/events?after_seq=0", headers=h(c)).json()["items"]
     wakes = [e for e in items if e["type"] == "gpu.wake"]
     assert wakes and wakes[-1]["payload"]["seconds"] == 2.5
+
+
+# -- the Basalt handoff -------------------------------------------------------
+
+
+def _record_calls(g, model=None, sleep_ok=True):
+    """Replace Basalt's two HTTP seams with a recorder."""
+    calls = []
+    g._basalt_loaded_model = lambda: model
+    def call(path, payload=None, timeout=15.0):
+        calls.append((path, payload))
+        return sleep_ok if path == "/sleep" else True
+    g._basalt_call = call
+    return calls
+
+
+def test_a_picture_puts_basalt_to_sleep_and_wakes_it_after():
+    g = sched()
+    g.set_basalt_url("http://basalt.test")
+    calls = _record_calls(g)
+    freed = []
+    g._comfy = SimpleNamespace(
+        client=lambda: SimpleNamespace(_send=lambda m, p, **k: freed.append(p))
+    )
+    with g.acquire("a picture"):
+        pass
+    assert [c[0] for c in calls] == ["/sleep", "/wake"]
+    assert freed == ["/free"], "ComfyUI must be freed before the wake"
+
+
+def test_a_huge_pack_is_unloaded_not_slept():
+    g = sched()
+    g.set_basalt_url("http://basalt.test")
+    calls = _record_calls(g, model="qwen3.8-fn-uncensored")
+    with g.acquire("a picture"):
+        pass
+    assert [c[0] for c in calls] == ["/unload", "/load"]
+    assert calls[1][1] == {"model": "qwen3.8-fn-uncensored"}
+
+
+def test_a_host_without_basalt_pays_nothing():
+    g = sched()
+    calls = _record_calls(g)
+    with g.acquire("a picture"):
+        pass
+    assert calls == []
+
+
+def test_a_refused_sleep_falls_back_to_unload():
+    g = sched()
+    g.set_basalt_url("http://basalt.test")
+    calls = _record_calls(g, sleep_ok=False)
+    with g.acquire("a picture"):
+        pass
+    assert [c[0] for c in calls] == ["/sleep", "/unload", "/load"]

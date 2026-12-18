@@ -44,7 +44,7 @@ export const api = {
   setupStatus: () => req('/api/v1/setup/status'),
   preflight: () => req('/api/v1/system/preflight', { method: 'POST' }),
   gpu: () => req('/api/v1/system/gpu'),
-  setGpuPolicy: (policy) => req('/api/v1/system/gpu', { method: 'PUT', body: { policy } }),
+  setGpuPolicy: (policy, basalt_url) => req('/api/v1/system/gpu', { method: 'PUT', body: basalt_url === undefined ? { policy } : { policy, basalt_url } }),
   storage: () => req('/api/v1/system/storage'),
   setStorage: (roots) => req('/api/v1/system/storage', { method: 'PUT', body: roots }),
 
