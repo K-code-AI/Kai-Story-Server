@@ -22,6 +22,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
@@ -58,6 +59,10 @@ class CardImportIn(BaseModel):
 class CardConfirmIn(BaseModel):
     token: str = Field(min_length=8, max_length=64)
     force: bool = Field(default=False, description="Import even if the card is already in the library")
+    kind: Literal["character", "scenario"] | None = Field(
+        default=None,
+        description="Override what the card was detected as; absent keeps the detection",
+    )
 
 
 @dataclass
@@ -126,7 +131,9 @@ def confirm_import(
     if user.role != "admin" and entry.owner_id != user.id:
         raise ApiError("not_your_import", "This preview belongs to another player", 403)
 
-    kind = cards.detect_kind(entry.doc)
+    # The player saw the detection and may have said otherwise; that answer
+    # wins over the guess, because it is the only one made with full information.
+    kind = body.kind or cards.detect_kind(entry.doc)
     owner = entry.owner_id if user.role == "admin" else user.id
     card_report = {
         "spec": entry.doc.spec,

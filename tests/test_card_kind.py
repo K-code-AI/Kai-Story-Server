@@ -138,6 +138,52 @@ def test_a_character_card_still_lands_in_the_cast(bootstrapped_client):
     assert out.json()["name"] == "Raya West"
 
 
+# ------------------------------------------------------- the player overrides
+
+
+def test_a_world_confirmed_as_a_character_joins_the_cast(bootstrapped_client):
+    c = bootstrapped_client
+    token = import_card(c, WORLD_CARD).json()["token"]
+    out = c.post(
+        "/api/v1/characters/import/confirm",
+        headers=h(c),
+        json={"token": token, "kind": "character"},
+    )
+    assert out.status_code == 201, out.text
+    assert out.json()["kind"] == "character"
+    assert c.get("/api/v1/worlds", headers=h(c)).json()["worlds"] == []
+    assert [ch["name"] for ch in c.get("/api/v1/characters", headers=h(c)).json()["characters"]] == [
+        "Athesh RPG"
+    ]
+
+
+def test_a_character_confirmed_as_a_world_lands_on_the_shelf(bootstrapped_client):
+    c = bootstrapped_client
+    token = import_card(c, PERSON_CARD).json()["token"]
+    out = c.post(
+        "/api/v1/characters/import/confirm",
+        headers=h(c),
+        json={"token": token, "kind": "scenario"},
+    )
+    assert out.status_code == 201, out.text
+    assert out.json()["kind"] == "scenario"
+    assert c.get("/api/v1/characters", headers=h(c)).json()["characters"] == []
+    assert [w["name"] for w in c.get("/api/v1/worlds", headers=h(c)).json()["worlds"]] == [
+        "Raya West"
+    ]
+
+
+def test_an_unknown_override_is_refused(bootstrapped_client):
+    c = bootstrapped_client
+    token = import_card(c, PERSON_CARD).json()["token"]
+    res = c.post(
+        "/api/v1/characters/import/confirm",
+        headers=h(c),
+        json={"token": token, "kind": "villain"},
+    )
+    assert res.status_code == 422
+
+
 # ---------------------------------------------------------- generate a start
 
 
@@ -203,6 +249,21 @@ def test_generate_start_without_a_mood_still_works(bootstrapped_client):
         res = c.post("/api/v1/stories/generate-start", headers=h(c), json={})
     assert res.status_code == 201, res.text
     assert res.json()["story"]["title"] == "Surprise"
+
+
+def test_the_choices_reach_the_seed(bootstrapped_client):
+    c = bootstrapped_client
+    spec = {"title": "T", "premise": "", "tone": "horror", "genre": "gothic"}
+    with seeded(c, spec) as gw:
+        res = c.post(
+            "/api/v1/stories/generate-start",
+            headers=h(c),
+            json={"vibe": "fog", "tone": "horror", "genre": "gothic"},
+        )
+    assert res.status_code == 201, res.text
+    assert "fog" in gw.seen_vibe
+    assert "Tone: horror" in gw.seen_vibe
+    assert "Genre: gothic" in gw.seen_vibe
 
 
 def test_a_seed_that_is_not_json_is_a_refusal(bootstrapped_client):

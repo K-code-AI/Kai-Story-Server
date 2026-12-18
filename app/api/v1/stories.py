@@ -34,9 +34,15 @@ class StoryCreate(BaseModel):
 
 
 class GenerateStartIn(BaseModel):
-    """The mood a generated start comes from. Empty means 'surprise me'."""
+    """The mood a generated start comes from, plus the knobs the player turned.
+
+    Empty means 'surprise me' everywhere; the choices are wishes, not orders —
+    the seed prompt folds them in and the model still invents.
+    """
 
     vibe: str = Field(default="", max_length=500)
+    tone: str = Field(default="", max_length=60)
+    genre: str = Field(default="", max_length=60)
 
 
 class StoryPatch(BaseModel):
@@ -175,13 +181,22 @@ def _start_spec_from(text: str) -> dict[str, str]:
     }
 
 
-async def _start_spec(request: Request, vibe: str, user_id: int) -> dict[str, str]:
-    """Ask the narrative model for a start, and keep what it invents."""
+async def _start_spec(request: Request, body: GenerateStartIn, user_id: int) -> dict[str, str]:
+    """Ask the narrative model for a start, and keep what it invents.
+
+    The mood is the wish; tone and genre are the knobs the player turned
+    beforehand, folded into the same ask so the model invents within them.
+    """
+    wish = body.vibe.strip() or "Surprise me."
+    if body.tone.strip():
+        wish += f"\nTone: {body.tone.strip()}."
+    if body.genre.strip():
+        wish += f"\nGenre: {body.genre.strip()}."
     result = await request.app.state.gateway.generate(
         "narrative",
         [
             {"role": "system", "content": _START_SYSTEM},
-            {"role": "user", "content": vibe.strip() or "Surprise me."},
+            {"role": "user", "content": wish},
         ],
         user_id=user_id,
         json_contract=True,
@@ -246,7 +261,7 @@ async def generate_start(body: GenerateStartIn, user: CurrentUser, db: Db, reque
     The same door as a hand-written story — the story row it makes is an
     ordinary one, and the opening turn runs the moment it exists.
     """
-    spec = await _start_spec(request, body.vibe, user.id)
+    spec = await _start_spec(request, body, user.id)
     story = Story(
         owner_id=user.id,
         title=spec["title"],
