@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0d0f12;
   --bg-raised: #15181d;
   --border: #23272e;
@@ -13,7 +14,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, 'Segoe UI', Roboto, sans-serif; }
 a { color: var(--accent); text-decoration: none; }
-button { font: inherit; cursor: pointer; }
+button { font: inherit; cursor: pointer; color: inherit; }
 input, select {
   font: inherit; background: var(--bg-raised); color: var(--text);
   border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px;
