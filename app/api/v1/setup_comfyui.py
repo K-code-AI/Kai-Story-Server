@@ -19,6 +19,10 @@ the person is trying to have, and would look like a hang rather than a choice.
 
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
@@ -38,6 +42,9 @@ def _fetch_jobs(request: Request):
 
 class ConnectIn(BaseModel):
     base_url: str = Field(min_length=8, max_length=300)
+    # Optional: the folder ComfyUI lives in. With it, Kai can start the
+    # engine itself when its address refuses — no terminal, no "is it on?".
+    dir: str | None = Field(default=None, max_length=500)
 
 
 @router.get("")
@@ -73,9 +80,30 @@ def comfyui_connect(request: Request, admin: AdminOrSetup, body: ConnectIn) -> d
     """
     engine = request.app.state.comfy
     engine.set_url(body.base_url)
+    if body.dir:
+        directory = Path(body.dir).expanduser()
+        spec = _autostart_for(directory, body.base_url)
+        if spec is not None:
+            engine.set_autostart(spec[0], str(directory))
     installer = _installer(request)
     installer.mark_connected()
     return installer.status()
+
+
+def _autostart_for(directory: Path, url: str) -> tuple[list[str], str] | None:
+    """How to start a ComfyUI folder ourselves, or None if it hides how.
+
+    A folder with a start.sh runs it (its own shebang decides the shell);
+    a folder with main.py runs it with whatever python Kai itself uses.
+    """
+    sh = directory / "start.sh"
+    if sh.exists():
+        cmd = [str(sh)] if os.access(sh, os.X_OK) else ["bash", str(sh)]
+        return cmd, str(directory)
+    main = directory / "main.py"
+    if main.exists():
+        return [sys.executable, str(main)], str(directory)
+    return None
 
 
 @router.post("/checkpoint")

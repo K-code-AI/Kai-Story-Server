@@ -30,6 +30,7 @@ ComfyUI.
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 import uuid
@@ -172,6 +173,11 @@ class ComfyEngine:
     client_factory: Callable[[str], "ComfyClient"] | None = field(default=None, repr=False)
     _client: "ComfyClient | None" = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # How to start ComfyUI ourselves when its address refuses us: a command
+    # and the folder it must run in. Persisted, so a reboot does not lose it.
+    _autostart: "tuple[list[str], str] | None" = field(default=None, repr=False)
+    _launch_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _last_launch: float = field(default=0.0, repr=False)
 
     def __post_init__(self) -> None:
         self.load()
@@ -181,13 +187,73 @@ class ComfyEngine:
             raw = json.loads(self.persist_path.read_text())
         except (OSError, json.JSONDecodeError):
             return
-        url = raw.get("base_url") if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            return
+        url = raw.get("base_url")
         if isinstance(url, str) and url.strip():
             self.base_url = normalise_url(url)
+        auto = raw.get("autostart")
+        if isinstance(auto, list) and len(auto) == 2 and isinstance(auto[0], list) and isinstance(auto[1], str):
+            self._autostart = (list(auto[0]), auto[1])
 
     def save(self) -> None:
         self.persist_path.parent.mkdir(parents=True, exist_ok=True)
-        self.persist_path.write_text(json.dumps({"base_url": self.base_url}, indent=2) + "\n")
+        payload: dict[str, Any] = {"base_url": self.base_url}
+        if self._autostart is not None:
+            payload["autostart"] = [self._autostart[0], self._autostart[1]]
+        self.persist_path.write_text(json.dumps(payload, indent=2) + "\n")
+
+    def set_autostart(self, cmd: list[str] | None, cwd: str | None = None) -> None:
+        """Remember how to start ComfyUI ourselves, if it is not running.
+
+        Set from the folder a person points Kai at (or from a managed
+        install), and kept across reboots: an engine that was off when Kai
+        started is still an engine Kai can wake on the first picture.
+        """
+        with self._lock:
+            self._autostart = (list(cmd), cwd or "") if cmd else None
+            self.save()
+
+    def _revive(self) -> bool:
+        """Start ComfyUI and wait for it to answer. One attempt at a time.
+
+        A status probe and a render both meet the same refused connection,
+        so the launch is guarded by time as well as by lock: whoever gets
+        there first spawns the process, and the next two minutes of refusals
+        are answered by a two-second look instead of a second spawn.
+        """
+        with self._lock:
+            spec = self._autostart
+            url = self.base_url
+        if spec is None:
+            return False
+        cmd, cwd = spec
+        with self._launch_lock:
+            if time.monotonic() - self._last_launch < 120.0:
+                try:
+                    httpx.get(f"{url}/queue", timeout=2.0)
+                    return True
+                except httpx.HTTPError:
+                    return False
+            self._last_launch = time.monotonic()
+        log_dir = self.persist_path.parent / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        logf = open(log_dir / "comfy-autostart.log", "ab")  # noqa: SIM115
+        subprocess.Popen(
+            cmd,
+            cwd=cwd or None,
+            stdout=logf,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        deadline = time.time() + 90.0
+        while time.time() < deadline:
+            try:
+                httpx.get(f"{url}/queue", timeout=2.0)
+                return True  # any answer means the server is listening
+            except httpx.HTTPError:
+                time.sleep(1.0)
+        return False
 
     def set_url(self, url: str) -> str:
         """Point at another instance. The old connection goes with the old URL."""
@@ -202,7 +268,10 @@ class ComfyEngine:
     def client(self) -> "ComfyClient":
         with self._lock:
             if self._client is None or self._client.base_url != self.base_url:
-                self._client = (self.client_factory or ComfyClient)(self.base_url)
+                if self.client_factory is not None:
+                    self._client = self.client_factory(self.base_url)
+                else:
+                    self._client = ComfyClient(self.base_url, on_down=self._revive)
             return self._client
 
     def shutdown(self) -> None:
@@ -244,12 +313,18 @@ class ComfyClient:
         client: httpx.Client | None = None,
         timeout: float = 20.0,
         ws_factory: Callable[[str], Feed] | None = None,
+        on_down: Callable[[], bool] | None = None,
     ) -> None:
         self.base_url = normalise_url(base_url)
         self.client_id = uuid.uuid4().hex
         self._owns_client = client is None
         self._http = client or httpx.Client(timeout=timeout)
         self._ws_factory = ws_factory
+        # Called when the address refuses a connection: the engine starts
+        # ComfyUI itself and returns True if it came up, and the request is
+        # retried once. Without this, a switched-off engine means a dead
+        # picture until someone notices and opens a terminal.
+        self._on_down = on_down
         self._info: dict[str, Any] | None = None
         self._info_at = 0.0
         # Held while `wait` runs: node id -> human name, so an `executing` frame
@@ -266,6 +341,21 @@ class ComfyClient:
     def _send(self, method: str, path: str, **kw: Any) -> httpx.Response:
         try:
             res = self._http.request(method, f"{self.base_url}{path}", headers=UA, **kw)
+        except httpx.ConnectError as exc:
+            # The one failure that can be cured from here: the engine is not
+            # running. Start it, wait for it to answer, and try once more —
+            # a player who pressed "draw" should not also have to press
+            # "start ComfyUI".
+            if self._on_down is not None and self._on_down():
+                try:
+                    return self._http.request(method, f"{self.base_url}{path}", headers=UA, **kw)
+                except httpx.HTTPError:
+                    pass
+            raise ComfyError(
+                "comfy_unreachable",
+                f"No answer from ComfyUI at {self.base_url}. Is it running? ({type(exc).__name__})",
+                502,
+            ) from exc
         except httpx.HTTPError as exc:
             raise ComfyError(
                 "comfy_unreachable",

@@ -21,6 +21,10 @@
       for (const k of Object.keys(roots)) {
         if (!roots[k] && storage?.roots?.[k]) roots[k] = storage.roots[k].path;
       }
+      // The endpoint you adopted last time is still adopted: show it, and
+      // prefill the form with it, so the page never reads as "not saved".
+      providers = await api.providers().catch(() => []);
+      if (!byo.base_url && providers.length) byo.base_url = providers[0].base_url;
     } catch (e) {
       error = e.message;
     }
@@ -91,6 +95,7 @@
   let tiersData = $state(null);
   let llama = $state(null);
   let byo = $state({ base_url: '', api_key: '', result: null, adopted: '', chosenModel: '' });
+  let providers = $state([]);
   let newInstance = $state({ id: '', name: '', model_ref: '', port: 8400, embedding: false });
 
   async function loadStep4() {
@@ -167,6 +172,7 @@
   // ---- Step 5: pictures --------------------------------------------------
   let comfy = $state(null);
   let connectUrl = $state('http://127.0.0.1:8188');
+  let connectDir = $state('');
   let testPrompt = $state('a lighthouse above a grey sea at dusk');
   let testJob = $state(null);
 
@@ -232,8 +238,12 @@
     error = '';
     note = '';
     try {
-      comfy = await api.connectComfyui(connectUrl.trim());
-      if (!comfy.connected) note = 'The address is kept. Kai draws as soon as it answers.';
+      comfy = await api.connectComfyui(connectUrl.trim(), connectDir.trim());
+      if (!comfy.connected) {
+        note = connectDir.trim()
+          ? 'The address and folder are kept. Kai starts ComfyUI itself when it draws.'
+          : 'The address is kept. Kai draws as soon as it answers.';
+      }
     } catch (e) {
       error = e.message;
     }
@@ -382,6 +392,11 @@
     </p>
 
     <h4 class="sub">…or bring your own endpoint (OpenAI-compatible)</h4>
+    {#if providers.length}
+      <p class="ok-text small">
+        Already configured: {providers.map((p) => `${p.name} → ${p.base_url}`).join(' · ')}
+      </p>
+    {/if}
     <label>
       <span class="dim">Base URL — e.g. https://openrouter.ai/api/v1 or http://192.168.1.20:8080/v1</span>
       <input bind:value={byo.base_url} placeholder="https://…/v1" />
@@ -493,6 +508,13 @@
       <label>
         <span class="dim">Address — where ComfyUI listens, usually http://127.0.0.1:8188</span>
         <input bind:value={connectUrl} placeholder="http://127.0.0.1:8188" />
+      </label>
+      <label>
+        <span class="dim">
+          Folder (optional) — where ComfyUI lives, e.g. /Data/LocalAI/ComfyUI. With it, Kai starts
+          the engine itself whenever it is not answering.
+        </span>
+        <input bind:value={connectDir} placeholder="/path/to/ComfyUI" />
       </label>
       <button onclick={connectComfy} disabled={!connectUrl.trim()}>Connect</button>
 

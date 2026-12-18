@@ -136,6 +136,61 @@ def set_binary(body: dict, admin: AdminUser, db: Db, request: Request) -> dict:
     return {"ok": True, "path": str(p)}
 
 
+LLAMA_RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+
+
+@router.post("/llamacpp/install")
+def install_llamacpp(admin: AdminUser, db: Db, request: Request) -> dict:
+    """Fetch a prebuilt llama.cpp and put its llama-server where Kai looks.
+
+    The embedding model needs a llama-server process, and a fresh machine has
+    none. This is the door that makes "install it from Admin → Runtime" a
+    button instead of a homework assignment: latest release, the Linux x64
+    build, unpacked under the data root, registered as the runtime binary.
+    """
+    import io
+    import stat
+    import zipfile
+
+    import httpx
+
+    dest = request.app.state.storage_roots.resolve("data:runtime/llama.cpp")
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        with httpx.Client(timeout=120.0, follow_redirects=True) as http:
+            rel = http.get(LLAMA_RELEASES).json()
+            asset = next(
+                (
+                    a
+                    for a in rel.get("assets", [])
+                    if a.get("name", "").endswith(".zip") and "ubuntu" in a["name"] and "x64" in a["name"]
+                ),
+                None,
+            )
+            if asset is None:
+                raise ApiError(
+                    "no_binary_asset",
+                    "No prebuilt llama.cpp found for this machine — point at a binary instead",
+                    502,
+                )
+            blob = http.get(asset["browser_download_url"]).content
+    except httpx.HTTPError as exc:
+        raise ApiError("download_failed", f"Could not fetch llama.cpp: {exc}", 502) from exc
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            z.extractall(dest)
+    except zipfile.BadZipFile as exc:
+        raise ApiError("download_failed", "The llama.cpp archive was unreadable", 502) from exc
+    binary = dest / "llama-server"
+    if not binary.exists():
+        raise ApiError("no_binary_asset", "The archive held no llama-server", 502)
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    request.app.state.llamacpp.binary = str(binary)
+    db.merge(Setting(key=LLAMA_BIN_SETTING, value=str(binary)))
+    db.commit()
+    return {"ok": True, "path": str(binary)}
+
+
 # -- curated tiers & downloads --------------------------------------------
 
 

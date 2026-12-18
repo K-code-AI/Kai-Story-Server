@@ -83,6 +83,8 @@ export const api = {
   stopInstance: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}/stop`, { method: 'POST' }),
   deleteInstance: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}`, { method: 'DELETE' }),
   instanceHealth: (id) => req(`/api/v1/runtime/llamacpp/instances/${id}/health`),
+  setLlamaBinary: (path) => req('/api/v1/runtime/llamacpp/binary', { method: 'POST', body: { path } }),
+  installLlama: () => req('/api/v1/runtime/llamacpp/install', { method: 'POST' }),
   downloadModel: (body) => req('/api/v1/runtime/models/download', { method: 'POST', body }),
 
   // model library
@@ -115,8 +117,8 @@ export const api = {
   installComfyui: () => req('/api/v1/setup/comfyui/install', { method: 'POST' }),
   cancelComfyuiInstall: () => req('/api/v1/setup/comfyui/cancel', { method: 'POST' }),
   skipComfyui: () => req('/api/v1/setup/comfyui/skip', { method: 'POST' }),
-  connectComfyui: (base_url) =>
-    req('/api/v1/setup/comfyui/connect', { method: 'POST', body: { base_url } }),
+  connectComfyui: (base_url, dir) =>
+    req('/api/v1/setup/comfyui/connect', { method: 'POST', body: { base_url, dir: dir || null } }),
   fetchDefaultCheckpoint: () => req('/api/v1/setup/comfyui/checkpoint', { method: 'POST' }),
   startComfyui: () => req('/api/v1/setup/comfyui/start', { method: 'POST' }),
   stopComfyui: () => req('/api/v1/setup/comfyui/stop', { method: 'POST' }),

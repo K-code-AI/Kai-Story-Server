@@ -200,6 +200,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.home / "comfyui-install.json",
     )
 
+    # If Kai installed ComfyUI itself, remember how to start it: the install's
+    # own venv python and main.py. A reboot must not turn the first picture
+    # into "ComfyUI is not running" — the engine wakes itself on demand.
+    if comfy._autostart is None:  # noqa: SLF001 — boot wiring, not a caller
+        managed = application.state.comfy_install.install_dir()
+        if (managed / "main.py").exists():
+            comfy.set_autostart(
+                [str(application.state.comfy_install.venv_python()), str(managed / "main.py")],
+                str(managed),
+            )
+
     install_error_handlers(application)
 
     from fastapi.middleware.cors import CORSMiddleware
