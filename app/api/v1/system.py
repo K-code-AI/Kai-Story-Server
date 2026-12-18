@@ -119,6 +119,7 @@ def set_storage(
     for name, path in updates.items():
         roots.validate_root_path(name, __import__("pathlib").Path(path))
     for name, path in updates.items():
+        roots.roots[name].path = Path(path).expanduser()
         roots.roots[name].chosen = True
     roots.save()
     roots.ensure_dirs()
