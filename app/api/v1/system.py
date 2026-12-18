@@ -37,12 +37,17 @@ def _roots_all_chosen(request: Request) -> bool:
 
 
 @router.get("/system/info")
-def system_info(db: Db) -> dict:
+def system_info(db: Db, request: Request) -> dict:
+    settings = request.app.state.settings
+    # The admin door lives on the Server's own origin, which a dev-mode client
+    # behind a proxy cannot guess — so the Server says it outright.
+    host = settings.host if settings.host not in ("0.0.0.0", "") else "localhost"
     return {
         "name": "Kai-Story Server",
         "version": app.__version__,
         "setup_complete": is_complete(db),
         "has_users": has_users(db),
+        "admin_url": f"http://{host}:{settings.port}/admin",
     }
 
 
