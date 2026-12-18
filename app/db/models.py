@@ -259,6 +259,10 @@ class StoryTurn(Base):
     user_input: Mapped[str | None] = mapped_column(Text, default=None)
     narrative: Mapped[str] = mapped_column(Text, default="")
     choices: Mapped[Any] = mapped_column(JSON, default=list)
+    # The pictures filed for this exchange, in the order they landed: each a
+    # {"ref", "slot"} pair. The transcript draws them under the words they
+    # belong to, so a story reads as text, picture, answer, text, picture.
+    art: Mapped[Any] = mapped_column(JSON, default=list)
     raw: Mapped[str] = mapped_column(Text, default="")
     model: Mapped[str | None] = mapped_column(String(191), default=None)
     scene_id: Mapped[int | None] = mapped_column(

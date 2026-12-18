@@ -961,3 +961,42 @@ def test_the_default_graph_uses_a_pair_every_build_knows():
     graph = build(ArtRequest(prompt="a test picture"), "x.safetensors")
     assert graph["5"]["inputs"]["sampler_name"] == "dpmpp_2m"
     assert graph["5"]["inputs"]["scheduler"] == "karras"
+
+
+def test_a_filed_picture_joins_the_turn_it_was_drawn_for(admin, comfy):
+    """The transcript is text, picture, answer, picture.
+
+    A render that lands only on the story's one slot is forgotten the moment a
+    newer picture arrives, so the history showed words with no drawings between
+    them. Filing a cover for a story must therefore also list it on the turn
+    being drawn for, in order, once.
+    """
+    from app.db.models import Story, StoryTurn, User
+
+    with admin.app.state.session_factory() as db:
+        owner = db.query(User).first()
+        story = Story(owner_id=owner.id, title="Lanterns")
+        db.add(story)
+        db.flush()
+        sid = story.id
+        turn = StoryTurn(story_id=sid, seq=0, narrative="The lanterns come near.")
+        db.add(turn)
+        db.commit()
+        tid = turn.id
+
+    res = admin.post(
+        "/api/v1/images/generate",
+        headers=h(admin),
+        json={
+            "prompt": "lanterns over cinder ford",
+            "shape": "cover",
+            "subject": {"slot": "cover", "story_id": sid},
+        },
+    )
+    assert res.status_code == 202, res.text
+    done = wait_job(admin, res.json()["job"]["id"])
+    assert done["status"] == "complete", done
+
+    with admin.app.state.session_factory() as db:
+        t = db.get(StoryTurn, tid)
+        assert t.art == [{"ref": done["media_ref"], "slot": "cover"}]

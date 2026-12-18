@@ -18,8 +18,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
+
 from app.core.ws import publish_event
-from app.db.models import Character, Scene, Story
+from app.db.models import Character, Scene, Story, StoryTurn
 
 
 def _stamp_latest(db, story_id: int | None, slot: str, ref: str) -> None:
@@ -36,6 +38,33 @@ def _stamp_latest(db, story_id: int | None, slot: str, ref: str) -> None:
         return
     story.latest_art_ref = ref
     story.latest_art_slot = slot
+
+
+def _stamp_turn(db, story_id: int | None, slot: str, ref: str) -> None:
+    """Put a finished picture in the transcript it was drawn for.
+
+    The play screen used to show one slot and forget: a picture filed for a
+    turn vanished from the history the moment a newer one landed. The turn row
+    keeps its own list, so the transcript can draw text, picture, answer,
+    picture in the order they happened. The newest turn is the one being drawn
+    for — auto-art runs after the turn is written, and a manual ask belongs to
+    the beat on screen — and a ref already listed is not listed twice.
+    """
+    if not story_id:
+        return
+    turn = db.execute(
+        select(StoryTurn)
+        .where(StoryTurn.story_id == story_id)
+        .order_by(StoryTurn.seq.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if turn is None:
+        return
+    listed = list(turn.art or [])
+    if any(entry.get("ref") == ref for entry in listed):
+        return
+    listed.append({"ref": ref, "slot": slot})
+    turn.art = listed
 
 
 def attach(state: Any, job: Any) -> str | None:
@@ -59,6 +88,7 @@ def attach(state: Any, job: Any) -> str | None:
                 return None
             story.cover_image = ref
             _stamp_latest(db, story.id, slot, ref)
+            _stamp_turn(db, story.id, slot, ref)
             publish_event(
                 db,
                 bus,
@@ -72,6 +102,7 @@ def attach(state: Any, job: Any) -> str | None:
                 return None
             scene.background_ref = ref
             _stamp_latest(db, scene.story_id, slot, ref)
+            _stamp_turn(db, scene.story_id, slot, ref)
             publish_event(
                 db,
                 bus,
@@ -90,6 +121,7 @@ def attach(state: Any, job: Any) -> str | None:
                 return None
             character.portrait_ref = ref
             _stamp_latest(db, subject.get("story_id"), slot, ref)
+            _stamp_turn(db, subject.get("story_id"), slot, ref)
             publish_event(
                 db,
                 bus,
@@ -106,6 +138,7 @@ def attach(state: Any, job: Any) -> str | None:
                 return None
             scene.portrait_ref = ref
             _stamp_latest(db, scene.story_id, slot, ref)
+            _stamp_turn(db, scene.story_id, slot, ref)
             publish_event(
                 db,
                 bus,

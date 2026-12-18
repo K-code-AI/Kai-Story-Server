@@ -124,6 +124,7 @@ def _turn_out(t: StoryTurn) -> dict:
         "user_input": t.user_input,
         "narrative": t.narrative,
         "choices": t.choices or [],
+        "art": t.art or [],
         "model": t.model,
         "created_at": t.created_at.isoformat(),
     }
