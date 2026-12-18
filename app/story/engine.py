@@ -49,6 +49,11 @@ Tone: {tone}
 Rules:
 - Write in second person ("you"), vivid but tight: 1–3 paragraphs per turn.
 - Maintain continuity with everything that happened before.
+- The last user message is what the player just did: answer it directly and
+  concretely; never skip past it or pretend it was not said.
+- Names, places and facts stay consistent with the premise, character and
+  lore above; never contradict them, and never introduce a new one that
+  denies an established one.
 - The player's actions have concrete, fair consequences; the world reacts.
 - Never write the player's dialogue or decisions for them.
 

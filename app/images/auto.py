@@ -336,15 +336,38 @@ def portrait_prompt(character: Character) -> str:
 
 
 def prompt_for(db: Session, story: Story, scene: Scene) -> str:
-    """Scene title, place, and a hold of the prose that is happening there.
+    """Scene title, place, the player as they are, and a hold of the prose.
 
     The narration goes in as it was written, sentence and all. Trimming its
     punctuation to make the join tidy would rewrite the thing the player just
     read, and a prompt that describes a different moment than the prose is
-    exactly the mismatch that makes an illustration feel wrong.
+    exactly the mismatch that makes an illustration feel wrong. The player's
+    own look goes in beside it: a premise of a beggar in a cloak drawn as a
+    silver-haired heroine is the same mismatch in a picture.
     """
     place = ", ".join(p for p in (_flat(scene.title), _flat(scene.location)) if p)
-    return ", ".join(p for p in (place.rstrip(" .,;:"), _prose(db, scene)) if p)
+    parts = [place.rstrip(" .,;:")]
+    who = _player_line(db, story)
+    if who:
+        parts.append(who)
+    mood = ", ".join(p for p in (_flat(story.genre), _flat(story.tone)) if p)
+    if mood:
+        parts.append(mood)
+    parts.append(_prose(db, scene))
+    return ", ".join(p for p in parts if p)
+
+
+def _player_line(db: Session, story: Story) -> str | None:
+    """The player character's name and look, when the story has one on card."""
+    if not story.character_id:
+        return None
+    character = db.get(Character, story.character_id)
+    if character is None:
+        return None
+    bits = [character.name]
+    if character.appearance:
+        bits.append(_clip(_flat(character.appearance), 160))
+    return ", ".join(bits)
 
 
 def subject_for(story: Story, scene: Scene) -> dict[str, Any]:
