@@ -271,8 +271,11 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
             Scene.status,
             Chapter.position,
             Chapter.title,
+            Story.latest_art_ref,
+            Story.latest_art_slot,
         )
         .join(Chapter, Scene.chapter_id == Chapter.id)
+        .join(Story, Scene.story_id == Story.id)
         .where(Scene.story_id.in_(ids))
         .order_by(Scene.id)
     ).all()
@@ -296,6 +299,8 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
         status,
         chapter_pos,
         chapter_title,
+        latest_art_ref,
+        latest_art_slot,
     ) in rows:
         if chapter_pos >= highest.get(story_id, (0, ""))[0]:
             highest[story_id] = (chapter_pos, chapter_title)
@@ -310,6 +315,8 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
                     "scene_title": title,
                     "scene_location": location,
                     "scene_background_ref": background_ref,
+                    "latest_art_ref": latest_art_ref,
+                    "latest_art_slot": latest_art_slot,
                 },
             )
 
@@ -324,6 +331,8 @@ def progress_many(db: Session, story_ids: list[int]) -> dict[int, dict[str, Any]
             "scene_title": None,
             "scene_location": None,
             "scene_background_ref": None,
+            "latest_art_ref": None,
+            "latest_art_slot": None,
             "turns": turn_counts.get(story_id, 0),
         }
         if story_id in opened:

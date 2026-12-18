@@ -61,6 +61,8 @@ def test_progress_on_an_untouched_story_is_zero_not_an_error(db):
         "scene_title": None,
         "scene_location": None,
         "scene_background_ref": None,
+        "latest_art_ref": None,
+        "latest_art_slot": None,
         "turns": 0,
     }
 
@@ -224,6 +226,8 @@ def test_an_empty_shelf_costs_nothing(db):
         "scene_title": None,
         "scene_location": None,
         "scene_background_ref": None,
+        "latest_art_ref": None,
+        "latest_art_slot": None,
         "turns": 0,
     }
     assert scenes.progress_many(db, [4241, 4242]) == {4241: blank, 4242: blank}
