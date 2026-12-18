@@ -40,8 +40,11 @@ SHAPE_PRESETS: dict[str, tuple[int, int]] = {
 STYLE_PRESETS: dict[str, dict[str, str]] = {
     "anime": {
         "label": "Anime key art",
-        "prompt": "anime key art, clean lineart, cel shading, detailed illustration",
-        "negative": "3d render, photorealistic",
+        # "clean lineart" alone let the checkpoint drift to beige line art: the
+        # preset has to ask for colour out loud, and the negative has to refuse
+        # the grey versions, or every picture comes back monochrome.
+        "prompt": "anime key art, full colour, vibrant colours, cel shading, detailed illustration, painted background",
+        "negative": "3d render, photorealistic, grayscale, monochrome, desaturated, line art only",
     },
     "painting": {
         "label": "Concept painting",
