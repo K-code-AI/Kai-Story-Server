@@ -304,12 +304,18 @@ class GpuScheduler:
         self._record("basalt", "woken after the picture")
 
     def _comfy_free(self) -> None:
-        """Ask ComfyUI to unload its models, as the render scripts' cleanup does."""
+        """Ask ComfyUI to unload its models and let the cache go.
+
+        unload_models alone answers 200 and still sits on the allocation,
+        which is how a finished render leaves the card holding ten gigs.
+        """
         comfy = self._comfy
         if comfy is None:
             return
         try:
-            comfy.client()._send("POST", "/free", json={"unload_models": True})
+            comfy.client()._send(
+                "POST", "/free", json={"unload_models": True, "free_memory": True}
+            )
         except Exception:  # noqa: BLE001 — freeing is a courtesy, not a gate
             log.debug("comfy free failed", exc_info=True)
 
