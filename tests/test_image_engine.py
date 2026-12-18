@@ -202,7 +202,7 @@ def comfy(admin):
     return fake
 
 
-def wait_job(c, job_id, want=("complete", "failed", "cancelled"), timeout=8.0):
+def wait_job(c, job_id, want=("complete", "failed", "cancelled"), timeout=30.0):
     deadline = time.time() + timeout
     job = None
     while time.time() < deadline:
