@@ -150,7 +150,7 @@ def install_llamacpp(admin: AdminUser, db: Db, request: Request) -> dict:
     """
     import io
     import stat
-    import zipfile
+    import tarfile
 
     import httpx
 
@@ -158,37 +158,76 @@ def install_llamacpp(admin: AdminUser, db: Db, request: Request) -> dict:
     dest.mkdir(parents=True, exist_ok=True)
     try:
         with httpx.Client(timeout=120.0, follow_redirects=True) as http:
-            rel = http.get(LLAMA_RELEASES).json()
-            asset = next(
-                (
-                    a
-                    for a in rel.get("assets", [])
-                    if a.get("name", "").endswith(".zip") and "ubuntu" in a["name"] and "x64" in a["name"]
-                ),
-                None,
-            )
+            asset = _nightly_asset(http)
             if asset is None:
                 raise ApiError(
                     "no_binary_asset",
                     "No prebuilt llama.cpp found for this machine — point at a binary instead",
                     502,
                 )
-            blob = http.get(asset["browser_download_url"]).content
+            blob = None
+            last: httpx.HTTPError | None = None
+            for _ in range(3):  # this machine's route to GitHub is flaky; try again
+                try:
+                    blob = http.get(asset["browser_download_url"]).content
+                    break
+                except httpx.HTTPError as exc:
+                    last = exc
+            if blob is None:
+                raise last  # type: ignore[misc]
     except httpx.HTTPError as exc:
         raise ApiError("download_failed", f"Could not fetch llama.cpp: {exc}", 502) from exc
     try:
-        with zipfile.ZipFile(io.BytesIO(blob)) as z:
-            z.extractall(dest)
-    except zipfile.BadZipFile as exc:
+        with tarfile.open(fileobj=io.BytesIO(blob)) as t:
+            members = [m for m in t.getmembers() if m.isfile()]
+            t.extractall(dest, members=members)
+    except tarfile.TarError as exc:
         raise ApiError("download_failed", "The llama.cpp archive was unreadable", 502) from exc
-    binary = dest / "llama-server"
-    if not binary.exists():
+    found = sorted(dest.rglob("llama-server"))
+    if not found:
         raise ApiError("no_binary_asset", "The archive held no llama-server", 502)
+    binary = found[0]
     binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     request.app.state.llamacpp.binary = str(binary)
     db.merge(Setting(key=LLAMA_BIN_SETTING, value=str(binary)))
     db.commit()
     return {"ok": True, "path": str(binary)}
+
+
+def _nightly_asset(http: "httpx.Client") -> dict | None:
+    """The ubuntu x64 prebuild from the newest nightly release, vulkan first.
+
+    The "latest" release is a bare tag with no binaries — the prebuilds hang
+    off the nightly build tags (bNNNNN), so we walk recent releases until one
+    carries an asset we can use.
+    """
+    releases = http.get(f"{LLAMA_RELEASES.rsplit('/', 1)[0]}?per_page=10").json()
+    for rel in releases:
+        assets = rel.get("assets", [])
+        pick = next(
+            (
+                a
+                for a in assets
+                if a.get("name", "").startswith("llama-")
+                and a["name"].endswith(".tar.gz")
+                and "ubuntu" in a["name"]
+                and "vulkan-x64" in a["name"]
+            ),
+            None,
+        ) or next(
+            (
+                a
+                for a in assets
+                if a.get("name", "").startswith("llama-")
+                and a["name"].endswith(".tar.gz")
+                and "ubuntu" in a["name"]
+                and a["name"].endswith("x64.tar.gz")
+            ),
+            None,
+        )
+        if pick is not None:
+            return pick
+    return None
 
 
 # -- curated tiers & downloads --------------------------------------------
