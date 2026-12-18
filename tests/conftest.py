@@ -6,6 +6,22 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def hermetic_services(monkeypatch):
+    """No test may touch the real Basalt or the real ComfyUI.
+
+    The scheduler and the engine default to the live addresses on the card, so
+    a suite that booted the app and finished a turn would sleep the real
+    Basalt and free the real ComfyUI — and leave them that way until a hand
+    killed ComfyUI and sent a wake. Point both at a dead port: a handoff then
+    finds nothing to hand off to, pays nothing, and touches nothing.
+    """
+    monkeypatch.setenv("KAI_COMFY_URL", "http://127.0.0.1:9")
+    from app.runtime import gpu as gpu_mod
+
+    monkeypatch.setattr(gpu_mod, "DEFAULT_BASALT_URL", "http://127.0.0.1:9")
+
+
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
     home_dir = tmp_path / "kai-home"
