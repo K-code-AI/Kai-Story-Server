@@ -334,6 +334,20 @@ def archive_story(story_id: int, user: CurrentUser, db: Db) -> dict:
     return {"ok": True, "status": "archived"}
 
 
+@router.delete("/{story_id}")
+def delete_story(story_id: int, user: CurrentUser, db: Db) -> dict:
+    """Take the story off the shelf for good.
+
+    Archive puts it away; this erases it — turns, chapters, scenes, states and
+    memories with it, which every table already cascades on. The shelf had a
+    load button and no way back, so a story you finished played forever.
+    """
+    story = _get_visible_story(db, user, story_id)
+    db.delete(story)
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/{story_id}/publish")
 def publish_story(story_id: int, user: CurrentUser, db: Db) -> dict:
     """Put this story's card on the shelf every other account can browse.
