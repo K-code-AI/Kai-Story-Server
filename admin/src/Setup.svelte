@@ -59,7 +59,9 @@
     error = '';
     try {
       await api.createAdmin(admin.username, admin.password);
-      note = 'Admin created. Sign out and back in, or continue as the current session.';
+      // The Server signs this browser in as the account it just created, so
+      // there is nothing to sign back in to — the wizard simply continues.
+      note = `Admin created. You are signed in as ${admin.username} now.`;
       await refresh();
     } catch (e) {
       error = e.message;

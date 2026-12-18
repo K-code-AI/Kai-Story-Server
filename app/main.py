@@ -56,6 +56,18 @@ def run_migrations(engine) -> None:
     command.upgrade(cfg, "head")
 
 
+def _reachable_url(settings: Settings) -> str:
+    """Where a browser on this machine should point.
+
+    A server bound to 0.0.0.0 listens everywhere and nowhere you can type, so
+    the address handed back is the loopback one.
+    """
+    host = settings.host
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    return f"http://{host}:{settings.port}"
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
 
@@ -68,6 +80,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.home,
             settings.db_path,
         )
+        # A fresh install has no credentials, and a bare "up on :8300" reads
+        # like an invitation to go look for some. Say it once, at boot.
+        from app.setupmod.state import first_run_notice
+
+        with application.state.session_factory() as db:
+            notice = first_run_notice(db, _reachable_url(settings))
+        if notice:
+            log.info(notice)
         yield
         application.state.llamacpp.shutdown_all()
         application.state.comfy.shutdown()

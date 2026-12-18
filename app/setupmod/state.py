@@ -38,6 +38,25 @@ def has_admin(db: Session) -> bool:
     return db.execute(stmt).first() is not None
 
 
+def first_run_notice(db: Session, url: str) -> str | None:
+    """The line a person needs when they start a Kai nobody has set up yet.
+
+    Asked for by the boot log because a fresh install has no password to look
+    up: there is no default admin, and a server that says only "Kai is up on
+    :8300" leaves someone hunting for credentials that were never issued. None
+    once an enabled admin exists — after that the log is not the place to talk.
+    """
+    if has_admin(db):
+        return None
+    return (
+        "\n"
+        "  Kai has no admin account yet, and there is no default password to find.\n"
+        f"  Open {url}/admin in a browser to choose where your files live and create\n"
+        "  the first admin account. Nobody can sign in — here or in the player app —\n"
+        "  until that account exists, because you are the one who invents it."
+    )
+
+
 def wizard_status(db: Session, storage_roots_ok: bool, images: dict | None = None) -> dict:
     """The wizard as it stands right now.
 

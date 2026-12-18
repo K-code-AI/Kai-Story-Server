@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { api } from './api.js';
   import Login from './Login.svelte';
+  import FirstRun from './FirstRun.svelte';
   import Users from './Users.svelte';
   import Setup from './Setup.svelte';
   import Ai from './Ai.svelte';
@@ -11,23 +12,28 @@
   import Images from './Images.svelte';
   import Gpu from './Gpu.svelte';
 
-  let view = 'boot'; // boot | login | app
+  let view = 'boot'; // boot | first-run | login | app
   let page = 'setup'; // setup | ai | gpu | images | library | storage | users
   let user = null;
   let setupComplete = true;
 
   onMount(async () => {
+    // `has_users` decides which door this is. A Server with nobody in it has no
+    // credentials to lose — it has an account to invent, and a sign-in form is
+    // an invitation to go hunt for a password that was never issued.
+    let hasUsers = true;
     try {
       const info = await api.info();
       setupComplete = info.setup_complete;
-      try {
-        user = await api.me();
-        view = 'app';
-      } catch {
-        view = 'login';
-      }
+      hasUsers = info.has_users;
     } catch {
-      view = 'login';
+      /* unreachable: sign-in is as good an answer as any */
+    }
+    try {
+      user = await api.me();
+      view = 'app';
+    } catch {
+      view = hasUsers ? 'login' : 'first-run';
     }
   });
 
@@ -49,6 +55,8 @@
 
 {#if view === 'boot'}
   <div class="wrap"><p class="dim">Loading…</p></div>
+{:else if view === 'first-run'}
+  <FirstRun onSuccess={onLoggedIn} />
 {:else if view === 'login'}
   <Login onSuccess={onLoggedIn} />
 {:else}
