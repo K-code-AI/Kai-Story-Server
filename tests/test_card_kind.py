@@ -258,12 +258,20 @@ def test_the_choices_reach_the_seed(bootstrapped_client):
         res = c.post(
             "/api/v1/stories/generate-start",
             headers=h(c),
-            json={"vibe": "fog", "tone": "horror", "genre": "gothic"},
+            json={
+                "vibe": "fog",
+                "tone": "horror",
+                "genre": "gothic",
+                "setting": "underwater",
+                "role": "a diver",
+            },
         )
     assert res.status_code == 201, res.text
     assert "fog" in gw.seen_vibe
     assert "Tone: horror" in gw.seen_vibe
     assert "Genre: gothic" in gw.seen_vibe
+    assert "Setting: underwater" in gw.seen_vibe
+    assert "Your role: a diver" in gw.seen_vibe
 
 
 def test_a_seed_that_is_not_json_is_a_refusal(bootstrapped_client):

@@ -43,6 +43,10 @@ class GenerateStartIn(BaseModel):
     vibe: str = Field(default="", max_length=500)
     tone: str = Field(default="", max_length=60)
     genre: str = Field(default="", max_length=60)
+    # Where the story stands and who the player is in it: two more wishes the
+    # seed prompt folds in, so the dropdowns shape the world, not just its mood.
+    setting: str = Field(default="", max_length=120)
+    role: str = Field(default="", max_length=120)
 
 
 class StoryPatch(BaseModel):
@@ -193,6 +197,10 @@ async def _start_spec(request: Request, body: GenerateStartIn, user_id: int) -> 
         wish += f"\nTone: {body.tone.strip()}."
     if body.genre.strip():
         wish += f"\nGenre: {body.genre.strip()}."
+    if body.setting.strip():
+        wish += f"\nSetting: {body.setting.strip()}."
+    if body.role.strip():
+        wish += f"\nYour role: {body.role.strip()}."
     result = await request.app.state.gateway.generate(
         "narrative",
         [
