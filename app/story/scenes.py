@@ -227,6 +227,7 @@ def progress(db: Session, story_id: int) -> dict[str, Any]:
     """
     chapter = current_chapter(db, story_id)
     scene = current_scene(db, story_id)
+    story = db.get(Story, story_id)
     turns = _turn_count(db, story_id)
     return {
         "chapter": chapter.position if chapter else 0,
@@ -236,6 +237,11 @@ def progress(db: Session, story_id: int) -> dict[str, Any]:
         "scene_title": scene.title if scene else None,
         "scene_location": scene.location if scene else None,
         "scene_background_ref": scene.background_ref if scene else None,
+        # The newest picture filed for the story, whatever slot drew it: the
+        # play screen shows the latest render, and the row keeps the order the
+        # in-memory job registry would otherwise have to remember.
+        "latest_art_ref": story.latest_art_ref if story else None,
+        "latest_art_slot": story.latest_art_slot if story else None,
         "turns": turns,
     }
 

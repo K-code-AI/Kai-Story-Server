@@ -22,6 +22,22 @@ from app.core.ws import publish_event
 from app.db.models import Character, Scene, Story
 
 
+def _stamp_latest(db, story_id: int | None, slot: str, ref: str) -> None:
+    """Record the story's newest picture on the story itself.
+
+    The play screen shows the latest render of a story, and the only place that
+    knows the order of renders is the in-memory job registry — which forgets on
+    every restart. So the row keeps the answer: whichever slot files last wins.
+    """
+    if not story_id:
+        return
+    story = db.get(Story, story_id)
+    if story is None:
+        return
+    story.latest_art_ref = ref
+    story.latest_art_slot = slot
+
+
 def attach(state: Any, job: Any) -> str | None:
     """Put a finished job's `media_ref` on the row it was drawn for.
 
@@ -42,6 +58,7 @@ def attach(state: Any, job: Any) -> str | None:
             if story is None:
                 return None
             story.cover_image = ref
+            _stamp_latest(db, story.id, slot, ref)
             publish_event(
                 db,
                 bus,
@@ -54,6 +71,7 @@ def attach(state: Any, job: Any) -> str | None:
             if scene is None:
                 return None
             scene.background_ref = ref
+            _stamp_latest(db, scene.story_id, slot, ref)
             publish_event(
                 db,
                 bus,
@@ -71,6 +89,7 @@ def attach(state: Any, job: Any) -> str | None:
             if character is None:
                 return None
             character.portrait_ref = ref
+            _stamp_latest(db, subject.get("story_id"), slot, ref)
             publish_event(
                 db,
                 bus,
@@ -86,6 +105,7 @@ def attach(state: Any, job: Any) -> str | None:
             if scene is None:
                 return None
             scene.portrait_ref = ref
+            _stamp_latest(db, scene.story_id, slot, ref)
             publish_event(
                 db,
                 bus,

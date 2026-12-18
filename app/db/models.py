@@ -206,6 +206,12 @@ class Story(Base):
     genre: Mapped[str | None] = mapped_column(String(60), default=None)
     tags: Mapped[Any] = mapped_column(JSON, default=list)
     cover_image: Mapped[str | None] = mapped_column(String(500), default=None)  # path ref, M4 fills
+    # The last picture filed for this story, whatever slot it was drawn for.
+    # The play screen shows the newest render, not only the scene's first one,
+    # and the job registry that knows the order lives in memory — so the row
+    # keeps the answer itself.
+    latest_art_ref: Mapped[str | None] = mapped_column(String(500), default=None)
+    latest_art_slot: Mapped[str | None] = mapped_column(String(20), default=None)
     # Draw the scene that is on screen when a turn ends. On by default, per
     # story: see migration 0010 for why a story played before this column
     # existed keeps getting its pictures.
