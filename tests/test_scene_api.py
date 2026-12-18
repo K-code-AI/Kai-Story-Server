@@ -105,6 +105,8 @@ def test_a_new_story_already_has_a_chapter_to_resume_into(bootstrapped_client):
         "scene_title": None,
         "scene_location": None,
         "scene_background_ref": None,
+        "latest_art_ref": None,
+        "latest_art_slot": None,
         "turns": 1,
     }
 
@@ -158,6 +160,8 @@ def test_opening_a_scene_ends_the_one_before_it(bootstrapped_client):
         "scene_title": "The quay",
         "scene_location": "Dockside",
         "scene_background_ref": None,
+        "latest_art_ref": None,
+        "latest_art_slot": None,
         "turns": 1,
     }
 
@@ -358,6 +362,8 @@ def test_the_shelf_says_where_each_story_stands(bootstrapped_client):
         "scene_title": None,
         "scene_location": None,
         "scene_background_ref": None,
+        "latest_art_ref": None,
+        "latest_art_slot": None,
         "turns": 1,
     }
     # A shelf tile draws no art, but it names the same row the play screen would

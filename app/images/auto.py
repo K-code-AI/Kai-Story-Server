@@ -22,7 +22,9 @@ requested, each one a case where drawing would cost something:
 - this very slot is already being drawn, or its last render failed. A failed
   workflow retried once per turn is a GPU spent on the same broken thing, so
   the failure stays on the record and a person presses Draw when they want
-  another try — the automatic path gives up, the human one never does.
+  another try — the automatic path gives up, the human one never does;
+- the scene picture is paced: a picture on every turn is a slideshow, so a
+  scene waits a few turns between its pictures (`_SCENE_SPACING`).
 
 The prompt is built from the slot's own words rather than from a second model
 call. A call for every scene would sit on the same GPU as the story and delay
@@ -57,7 +59,12 @@ log = logging.getLogger("kai.art")
 _PROSE_CHARS = 260
 
 #: Reasons that describe a normal state rather than a problem worth a log line.
-_QUIET = {"already_drawn", "auto_off", "drawing"}
+_QUIET = {"already_drawn", "auto_off", "drawing", "spacing"}
+
+#: Turns between two scene pictures. A picture on every turn is a slideshow;
+#: every few turns is a beat that lands. The one-shot slots — the cover, the
+#: portrait — are not paced: each is drawn once for the whole story.
+_SCENE_SPACING = 3
 
 
 def plan(app, db: Session, story_id: int, status: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -207,7 +214,40 @@ def _scene_verdict(db: Session, story: Story, scene: Scene | None) -> dict[str, 
         )
     if scene.background_ref:
         return _no("already_drawn", None, scene_id=scene.id, slot="scene")
+    if not _scene_gap_ok(db, story):
+        return _no("spacing", None, scene_id=scene.id, slot="scene")
     return _slot("scene", subject_for(story, scene), ask_for(db, story, scene), scene_id=scene.id)
+
+
+def _scene_gap_ok(db: Session, story: Story) -> bool:
+    """Has it been long enough since the last picture for another one?
+
+    A story with no picture at all always passes: the first beat of a story
+    wants its scene drawn whatever the count says. After that the gap is
+    measured in turns since the last filed picture, so a busy scene gets a
+    picture every few turns rather than every turn.
+    """
+    last_art = db.execute(
+        select(StoryTurn.seq)
+        .where(
+            StoryTurn.story_id == story.id,
+            StoryTurn.art.isnot(None),
+            StoryTurn.art != "[]",
+        )
+        .order_by(StoryTurn.seq.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if last_art is None:
+        return True
+    last_turn = db.execute(
+        select(StoryTurn.seq)
+        .where(StoryTurn.story_id == story.id)
+        .order_by(StoryTurn.seq.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if last_turn is None:
+        return True
+    return last_turn - last_art >= _SCENE_SPACING
 
 
 def _slot(slot: str, subject: dict[str, Any], ask: ArtRequest, **extra: Any) -> dict[str, Any]:
@@ -337,16 +377,33 @@ async def art_after_turn(app, story_id: int) -> None:
             log.info("no picture for story %s: %s (%s)", story_id, reason, decision["message"])
         return
 
+    slot = decision["slot"]
     try:  # the preflight talks to ComfyUI, so it goes off the event loop
         job = await asyncio.to_thread(app.state.image_jobs.start, ask, subject)
     except Exception as exc:  # noqa: BLE001
         code = getattr(exc, "code", "art_failed")
         log.info("between-turn render refused for story %s: %s", story_id, code)
+        _announce(app, story_id, "art.fail", {"slot": slot, "message": str(exc)})
         return
+    # Say the intention before the render starts: the story model is about to
+    # leave the card, and a player who queries now waits for a reload. The play
+    # screen blocks the next turn until art.attach or art.fail arrives.
+    _announce(app, story_id, "art.start", {"slot": slot, "job": job.id})
     log.info(
         "drawing the %s of story %s between turns (%s)",
-        decision["slot"], story_id, job.id,
+        slot, story_id, job.id,
     )
+
+
+def _announce(app, story_id: int, type_: str, payload: dict[str, Any]) -> None:
+    """Broadcast an art intention; a socket that misses it only waits once."""
+    try:
+        from app.core.ws import publish_event
+
+        with app.state.session_factory() as db:
+            publish_event(db, getattr(app.state, "event_bus", None), type_, payload)
+    except Exception as exc:  # noqa: BLE001 — an unwitnessed intention is still true
+        log.warning("could not announce %s for story %s: %s", type_, story_id, exc)
 
 
 def _open_scene(db: Session, story: Story) -> Scene | None:
