@@ -230,24 +230,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz() -> dict:
         return {"status": "ok", "version": app_pkg.__version__}
 
-    # Admin SPA: served from a built bundle when present (built from admin/).
+    # The admin SPA is the whole of :8300: / and /admin both serve it, and the
+    # play client lives only on the dev server (:5173). Registered last so
+    # /api, /ws, /docs and /healthz always win.
     admin_dist = Path(__file__).resolve().parent.parent / "admin" / "dist"
     if admin_dist.exists():
+        admin_root = admin_dist.resolve()
+
+        def _admin_file(path_of_page: str):
+            candidate = (admin_dist / path_of_page).resolve()
+            if path_of_page and candidate.is_file() and candidate.is_relative_to(admin_root):
+                return FileResponse(candidate)
+            return FileResponse(admin_dist / "index.html")
 
         @application.get("/admin/{path_of_page:path}", include_in_schema=False)
         def admin_spa(path_of_page: str):
-            candidate = (admin_dist / path_of_page).resolve()
-            if (
-                path_of_page
-                and candidate.is_file()
-                and candidate.is_relative_to(admin_dist.resolve())
-            ):
-                return FileResponse(candidate)
-            return FileResponse(admin_dist / "index.html")
+            return _admin_file(path_of_page)
 
         @application.get("/admin", include_in_schema=False)
         def admin_root():
             return FileResponse(admin_dist / "index.html")
+
+        @application.get("/{path_of_page:path}", include_in_schema=False)
+        def admin_at_root(path_of_page: str):
+            return _admin_file(path_of_page)
 
     else:
 
@@ -263,28 +269,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     }
                 },
             )
-
-    # Player PWA: served at / when a built Client bundle is present
-    # (scripts/sync-client.sh copies ../Kai-Story-Client/build here).
-    # This is what the setup wizard's QR code will point to. Registered last
-    # so /api, /ws, /docs, /admin and /healthz always win.
-    client_dist = Path(
-        os.environ.get(
-            "KAI_CLIENT_DIST", str(Path(__file__).resolve().parent.parent / "web" / "client")
-        )
-    )
-    if client_dist.exists():
-
-        @application.get("/{path_of_page:path}", include_in_schema=False)
-        def client_spa(path_of_page: str):
-            candidate = (client_dist / path_of_page).resolve()
-            if (
-                path_of_page
-                and candidate.is_file()
-                and candidate.is_relative_to(client_dist.resolve())
-            ):
-                return FileResponse(candidate)
-            return FileResponse(client_dist / "index.html")
 
     return application
 

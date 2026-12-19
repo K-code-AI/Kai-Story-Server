@@ -48,6 +48,8 @@ def login(body: LoginRequest, request: Request, db: Db, response: Response) -> L
         raise unauthorized("bad_credentials", "Wrong username or password")
     if user.disabled:
         raise forbidden("user_disabled", "This account is disabled")
+    if body.portal == "admin" and user.role != "admin":
+        raise forbidden("not_admin", "This door is for administrators only")
     _, session_token = create_session(
         db, user, request.app.state.settings, user_agent=request.headers.get("user-agent")
     )

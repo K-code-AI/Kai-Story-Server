@@ -18,6 +18,10 @@ class LoginRequest(BaseModel):
     # PWA clients (cross-origin, no cookies) ask for a bearer token here.
     issue_token: bool = False
     token_name: str = Field(default="client", max_length=64)
+    # Which door the login came through. The admin SPA says "admin" and is
+    # refused here unless the account carries the role; the play client says
+    # nothing and is gated by nothing, because a player is a player.
+    portal: str | None = Field(default=None, max_length=16)
 
 
 class LoginResponse(BaseModel):

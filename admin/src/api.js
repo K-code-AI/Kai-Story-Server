@@ -35,7 +35,7 @@ async function req(path, { method = 'GET', body } = {}) {
 
 export const api = {
   info: () => req('/api/v1/system/info'),
-  login: (username, password) => req('/api/v1/auth/login', { method: 'POST', body: { username, password } }),
+  login: (username, password) => req('/api/v1/auth/login', { method: 'POST', body: { username, password, portal: 'admin' } }),
   logout: () => req('/api/v1/auth/logout', { method: 'POST' }),
   me: () => req('/api/v1/auth/me'),
   users: () => req('/api/v1/users'),
