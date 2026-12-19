@@ -235,11 +235,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # /api, /ws, /docs and /healthz always win.
     admin_dist = Path(__file__).resolve().parent.parent / "admin" / "dist"
     if admin_dist.exists():
-        admin_root = admin_dist.resolve()
+        admin_base = admin_dist.resolve()
 
         def _admin_file(path_of_page: str):
             candidate = (admin_dist / path_of_page).resolve()
-            if path_of_page and candidate.is_file() and candidate.is_relative_to(admin_root):
+            if path_of_page and candidate.is_file() and candidate.is_relative_to(admin_base):
                 return FileResponse(candidate)
             return FileResponse(admin_dist / "index.html")
 
